@@ -358,14 +358,43 @@ function shuffleDelay(hunt) {
   return min + crypto.randomInt(max - min + 1);
 }
 
-/** Make a different card (picked at random) the real one, and schedule the next shuffle. */
-export function shuffleRealCard(db, codeId, now = Date.now()) {
+/**
+ * Cards at a location that a team still searching there has already checked
+ * and found fake: its decoy scans here since it last scanned the real card
+ * here or moved forward anywhere. Finished teams are not searching, so their
+ * scans never count, and neither do scans from phones with no team.
+ */
+function checkedCards(db, codeId) {
+  const rows = db.prepare(`
+    SELECT DISTINCT s.card_id FROM scans s JOIN teams t ON t.id = s.team_id
+    WHERE s.code_id = ? AND s.result = 'decoy' AND s.card_id IS NOT NULL AND t.finished_at IS NULL
+      AND s.id > COALESCE((SELECT MAX(r.id) FROM scans r
+        WHERE r.team_id = s.team_id
+          AND (r.result IN ('advance', 'finish') OR (r.code_id = s.code_id AND r.result != 'decoy'))), 0)
+  `).all(codeId);
+  return new Set(rows.map((r) => r.card_id));
+}
+
+/**
+ * Move the real card and schedule the next shuffle. Whenever it can, the new
+ * real card is picked at random from the cards no team still searching there
+ * has checked, so a card a team already found to be fake does not turn real
+ * behind its back. When every other card has been checked, a timed shuffle
+ * leaves the real card where it is; a move that must happen (after the real
+ * card is found, or by hand) picks any other card at random.
+ */
+export function shuffleRealCard(db, codeId, now = Date.now(), { timed = false } = {}) {
   const code = getCode(db, codeId);
-  const cards = db.prepare('SELECT id FROM cards WHERE code_id = ?').all(codeId);
+  const cards = db.prepare('SELECT id FROM cards WHERE code_id = ?').all(codeId).map((c) => c.id);
   if (cards.length === 0) return null;
-  const others = cards.filter((c) => c.id !== code.real_card_id);
-  const pool = others.length ? others : cards;
-  const pick = pool[crypto.randomInt(pool.length)].id;
+  const others = cards.filter((id) => id !== code.real_card_id);
+  const checked = checkedCards(db, codeId);
+  const unchecked = others.filter((id) => !checked.has(id));
+  let pick;
+  if (unchecked.length) pick = unchecked[crypto.randomInt(unchecked.length)];
+  else if (timed && others.length < cards.length) pick = code.real_card_id;
+  else if (others.length) pick = others[crypto.randomInt(others.length)];
+  else pick = cards[0];
   const next = new Date(now + shuffleDelay(getHunt(db, code.hunt_id))).toISOString();
   db.prepare('UPDATE codes SET real_card_id = ?, next_shuffle_at = ? WHERE id = ?').run(pick, next, codeId);
   return pick;
@@ -386,7 +415,7 @@ function currentRealCard(db, codeId, now = Date.now()) {
   const valid = fresh.real_card_id && db.prepare('SELECT 1 FROM cards WHERE id = ? AND code_id = ?').get(fresh.real_card_id, fresh.id);
   const cardCount = db.prepare('SELECT COUNT(*) AS n FROM cards WHERE code_id = ?').get(fresh.id).n;
   if (!valid || (cardCount > 1 && (!fresh.next_shuffle_at || now >= Date.parse(fresh.next_shuffle_at)))) {
-    shuffleRealCard(db, fresh.id, now);
+    shuffleRealCard(db, fresh.id, now, { timed: Boolean(valid) });
     return getCode(db, codeId);
   }
   return fresh;

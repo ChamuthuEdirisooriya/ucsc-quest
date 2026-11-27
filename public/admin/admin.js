@@ -833,7 +833,7 @@ async function codesTab(data, root) {
         if (await attempt(() => api('POST', `/hunts/${hunt.id}/shuffle`), 'Every real QR moved')) refreshReal();
       } }, 'Shuffle all now')),
     h('p', { class: 'muted', style: { marginTop: '-6px' } },
-      `At each spot with several cards, only one card is real. The real one moves to a random other card every ${hunt.shuffle_min}–${hunt.shuffle_max} minutes, and straight after anyone scans it. The others show the decoy message. Change this on the Settings tab.`),
+      `At each spot with several cards, only one card is real. Every ${hunt.shuffle_min}–${hunt.shuffle_max} minutes it moves to a random card that no team still searching there has checked yet. If every other card has been checked, it stays where it is. Scanning the real card moves it straight away. The other cards show the decoy message. Change this on the Settings tab.`),
 
     h('div', { class: 'section-title' }, h('h2', {}, 'Start & finish'), h('span', { class: 'hint' }, 'Shared by all teams')),
     h('div', { class: 'code-list' }, [...byKind('start'), ...byKind('finish')].map(codeRow)),

@@ -150,6 +150,124 @@ test('the real card shuffles on a timer between shuffle_min and shuffle_max minu
   assert.notEqual(game.realCardId(db, cp, t0 + 11 * 60_000), id0);
 });
 
+// The real card at a location at time t, applying any timed shuffle that is due.
+const later = (db, codeId, t) => game.realCardId(db, game.getCode(db, codeId), t);
+
+test('a timed shuffle never moves the real card onto a card the team already checked', () => {
+  const { db, huntId, start } = setup();
+  const team = game.registerTeam(db, huntId, 'Searchers', start);
+  const spot = stepsOf(db, huntId, team)[0].code_id;
+  const checked = fakes(db, spot).slice(0, 2);
+  for (const card of checked) assert.equal(game.scanCard(db, card, team).type, 'decoy');
+
+  let t = Date.now();
+  let previous = real(db, spot).id;
+  let moves = 0;
+  for (let i = 0; i < 40; i++) {
+    t += 11 * 60_000;
+    const now = later(db, spot, t);
+    assert.ok(!checked.some((c) => c.id === now), 'real card moved onto a checked card');
+    if (now !== previous) moves++;
+    previous = now;
+  }
+  assert.equal(moves, 40, 'the timer should still move the real card every time');
+});
+
+test('when every other card was checked, the timer leaves the real card in place', () => {
+  const { db, huntId, start } = setup();
+  const team = game.registerTeam(db, huntId, 'Thorough', start);
+  const spot = stepsOf(db, huntId, team)[0].code_id;
+  const realCard = real(db, spot);
+  for (const card of fakes(db, spot)) game.scanCard(db, card, team);
+
+  const t = Date.now() + 11 * 60_000;
+  assert.equal(later(db, spot, t), realCard.id);
+  assert.ok(Date.parse(game.getCode(db, spot).next_shuffle_at) > t, 'the next shuffle is rescheduled');
+  assert.equal(game.scanCard(db, realCard, team, t).type, 'found');
+});
+
+test('after a find, the real card avoids cards other teams are still searching past', () => {
+  const { db, huntId, start } = setup();
+  const finder = game.registerTeam(db, huntId, 'Finder', start);
+  const other = game.registerTeam(db, huntId, 'Other', start);
+  const spot = stepsOf(db, huntId, finder)[0].code_id;
+  const [a, b, c, d] = fakes(db, spot);
+  for (const card of [a, b, c]) game.scanCard(db, card, other);
+  game.scanCard(db, d, finder);
+
+  // Finder's own checked card (d) is free again once it found the real one.
+  assert.equal(game.scanCard(db, real(db, spot), finder).type, 'found');
+  assert.equal(real(db, spot).id, d.id);
+});
+
+test('moving the real card by hand prefers unchecked cards, and still moves when all are checked', () => {
+  const { db, huntId, start } = setup();
+  const searcher = game.registerTeam(db, huntId, 'Searcher', start);
+  const spot = stepsOf(db, huntId, searcher)[0].code_id;
+  const realCard = real(db, spot);
+  const [a, b, c, d] = fakes(db, spot);
+  for (const card of [a, b, c]) game.scanCard(db, card, searcher);
+
+  assert.equal(game.shuffleRealCard(db, spot), d.id); // the only card not checked yet
+  assert.equal(game.scanCard(db, realCard, searcher).type, 'decoy'); // now every other card is checked
+  const moved = game.shuffleRealCard(db, spot);
+  assert.notEqual(moved, d.id);
+  assert.ok([a, b, c, realCard].some((k) => k.id === moved));
+});
+
+test('a team that has moved on no longer holds the rotation back', () => {
+  const { db, huntId, start } = setup();
+  const wanderer = game.registerTeam(db, huntId, 'Wanderer', start);
+  const ownStop = stepsOf(db, huntId, wanderer)[0].code_id;
+  const spot = game.getBundle(db, huntId).codes.find((k) => k.kind === 'checkpoint' && k.id !== ownStop).id;
+  const stuck = real(db, spot).id;
+  for (const card of fakes(db, spot)) game.scanCard(db, card, wanderer); // the wrong spot, every card tried
+
+  let t = Date.now() + 11 * 60_000;
+  assert.equal(later(db, spot, t), stuck); // everything else checked: stays put
+  assert.equal(game.scanCard(db, real(db, ownStop), wanderer).type, 'found'); // finds its real stop elsewhere
+  t += 11 * 60_000;
+  assert.notEqual(later(db, spot, t), stuck);
+});
+
+test('a scan elsewhere that makes no progress keeps the team checks (a second phone)', () => {
+  const { db, huntId, start, finish } = setup();
+  const team = game.registerTeam(db, huntId, 'Split', start);
+  const spot = stepsOf(db, huntId, team)[0].code_id;
+  game.updateCode(db, spot, { cards: 2 });
+  const realCard = real(db, spot);
+  const [checked] = fakes(db, spot);
+  assert.equal(game.scanCard(db, checked, team).type, 'decoy'); // phone A at the checkpoint
+  assert.equal(game.scanCard(db, real(db, finish), team).type, 'early'); // phone B at the finish
+
+  assert.equal(later(db, spot, Date.now() + 11 * 60_000), realCard.id);
+});
+
+test('a finished team checking cards at the finish does not pin the real card there', () => {
+  const { db, huntId, start, finish } = setup();
+  const team = game.registerTeam(db, huntId, 'Done', start);
+  for (const step of stepsOf(db, huntId, team)) assert.equal(game.scanCard(db, real(db, step.code_id), team).type, 'found');
+  game.updateCode(db, finish, { cards: 2 });
+  const first = real(db, finish);
+  assert.equal(game.scanCard(db, first, team).type, 'finished');
+  assert.equal(game.scanCard(db, first, team).type, 'decoy'); // a teammate scans the same card again
+
+  assert.equal(later(db, finish, Date.now() + 11 * 60_000), first.id);
+});
+
+test('removing the real card moves it to a card no team has checked', () => {
+  const { db, huntId, start } = setup();
+  const team = game.registerTeam(db, huntId, 'Checker', start);
+  const spot = stepsOf(db, huntId, team)[0].code_id;
+  const slot = (n) => db.prepare('SELECT * FROM cards WHERE code_id = ? AND slot = ?').get(spot, n);
+  db.prepare('UPDATE codes SET real_card_id = ? WHERE id = ?').run(slot(3).id, spot);
+  assert.equal(game.scanCard(db, slot(1), team).type, 'decoy');
+  assert.equal(game.scanCard(db, slot(2), null).type, 'decoy'); // a phone with no team does not count
+
+  game.updateCode(db, spot, { cards: 2 });
+  assert.equal(real(db, spot).id, slot(2).id);
+});
+
 test('cards can be added and removed at a location', () => {
   const { db, huntId } = setup();
   const cp = game.getBundle(db, huntId).codes.find((c) => c.kind === 'checkpoint');

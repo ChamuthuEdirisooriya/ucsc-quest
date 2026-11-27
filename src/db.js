@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS hunts (
   -- Decoy cards: every checkpoint can have several printed QR cards in the
   -- same spot. Only one is real at a time; it moves to another card at a
   -- random moment between shuffle_min and shuffle_max minutes, and right
-  -- after anyone scans it.
+  -- after anyone scans it. Whenever it can, it moves to a card that no team
+  -- still searching there has already checked.
   decoy_message       TEXT NOT NULL DEFAULT '',
   decoys_per_location INTEGER NOT NULL DEFAULT 4,
   shuffle_min         INTEGER NOT NULL DEFAULT 5,
