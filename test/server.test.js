@@ -203,9 +203,54 @@ test('the print sheet prints nothing when every kind is unticked', async (t) => 
   const { huntId } = liveHunt(app.db);
   const cookie = await login(app);
   const cards = async (query) => ((await (await app.request(`/admin/print/${huntId}${query}`, { cookie })).text()).match(/class="card"/g) ?? []).length;
-  assert.equal(await cards('?kinds=&labels=1'), 0);
+  assert.equal(await cards('?kinds='), 0);
   assert.equal(await cards('?ids='), 0);
   assert.ok((await cards('')) > 0);
+});
+
+test('printed cards show the hunt name and a number, never the place, the kind or the token', async (t) => {
+  const app = await start();
+  t.after(app.close);
+  const { huntId } = liveHunt(app.db);
+  game.createCodes(app.db, huntId, 'decoy', [{ label: 'Bench by the canteen', message: 'Gotcha!' }]);
+  const cookie = await login(app);
+  const html = await (await app.request(`/admin/print/${huntId}`, { cookie })).text();
+  const grid = html.slice(html.indexOf('<div class="grid">'));
+  const { codes } = game.getBundle(app.db, huntId);
+
+  assert.equal((grid.match(/class="card"/g) ?? []).length, codes.reduce((n, c) => n + c.cards.length, 0));
+  assert.equal((grid.match(/<b>UCSC Quest<\/b>/g) ?? []).length, codes.reduce((n, c) => n + c.cards.length, 0));
+  assert.match(grid, />Start</);
+  for (const c of codes.filter((code) => code.kind !== 'start')) {
+    for (const k of c.cards) assert.ok(grid.includes(`Checkpoint #${c.public_number} • Card ${k.slot}`), `${c.kind} card ${k.slot}`);
+  }
+  // Start first, then in number order, so the finish and decoys don't sit at the end.
+  const printed = [...grid.matchAll(/Checkpoint #(\d+) • Card 1</g)].map((m) => Number(m[1]));
+  assert.deepEqual(printed, [...printed].sort((a, b) => a - b));
+  assert.ok(grid.indexOf('>Start<') < grid.indexOf('Checkpoint #'));
+  for (const secret of ['Library', 'Fountain', 'Bench', 'Final destination', 'Starting point', 'Decoy', 'Finish']) {
+    assert.ok(!grid.includes(secret), `the sheet gives away "${secret}"`);
+  }
+  for (const k of codes.flatMap((c) => c.cards)) {
+    // The token is only encoded in the QR, never printed as text.
+    assert.equal(grid.split(k.token).length - 1, 0);
+  }
+});
+
+test('organisers can note where each card is hidden', async (t) => {
+  const app = await start();
+  t.after(app.close);
+  const { huntId } = liveHunt(app.db);
+  const card = game.getBundle(app.db, huntId).codes.find((c) => c.kind === 'checkpoint').cards[0];
+  assert.equal((await app.request(`/api/cards/${card.token}`, { method: 'PUT', json: { spot: 'Behind the plant pot' } })).status, 401);
+  const cookie = await login(app);
+  const res = await app.request(`/api/cards/${card.token}`, { method: 'PUT', cookie, json: { spot: 'Behind the plant pot' } });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).spot, 'Behind the plant pot');
+  const bundle = await (await app.request(`/api/hunts/${huntId}`, { cookie })).json();
+  assert.equal(bundle.codes.flatMap((c) => c.cards).find((k) => k.id === card.id).spot, 'Behind the plant pot');
+  // The dashboard shows the same name the cards print.
+  for (const c of bundle.codes) assert.equal(c.public_name, c.kind === 'start' ? 'Start' : `Checkpoint #${c.public_number}`);
 });
 
 test('a decoy scan pauses the team: reloading the decoy page does not count it again, and scans wait', async (t) => {
@@ -264,7 +309,7 @@ test('the decoy page shows a standalone decoy its own message, only from the sam
   const [foreignId] = game.createCodes(app.db, otherHunt, 'decoy', [{ label: 'Elsewhere', message: 'Not yours' }]);
   const phone = cookieOf(await app.request(`/q/${startToken}/join`, { form: { name: 'Readers' } }));
   const token = app.db.prepare('SELECT token FROM cards WHERE code_id = ?').get(decoyId).token;
-  // The token is printed under the QR, so knowing it is not enough: the team must have scanned the card.
+  // The token is in the QR's link, so knowing it is not enough: the team must have scanned the card.
   assert.doesNotMatch(await (await app.request(`/play/${huntId}/decoy?card=${token}`, { cookie: phone })).text(), /Gotcha!/);
 
   const scan = await app.request(`/q/${token}`, { cookie: phone });

@@ -20,7 +20,8 @@ A QR-code scavenger hunt platform for the UCSC IEEE Student Branch. Teams regist
 
 - **Live tracking** — leaderboard with progress bars, where each team is heading next, time since their last scan, wrong-scan and decoy counts, a race board per path, and a live activity feed (updates instantly through Server-Sent Events). Click a team to see its route and timeline, rename it, move it to another path, correct its progress, or delete it.
 - **Paths & clues** — generate any number of paths from your checkpoint pool (checkpoints are spread evenly, with a different first stop for each path where possible), or build paths by hand. Choose the checkpoint for each milestone and write the clue that QR shows for that path. A checkpoint overview shows which QRs are shared and which are exclusive. Validation blocks going live until every path is complete.
-- **QR codes** — add checkpoints (one location per line) with their decoy cards, and add standalone decoys. Change the number of cards at any location, see which card is real at the moment (this updates live), shuffle by hand, and print cut-out cards on A4. Optional placement notes ("Fountain · card 2 of 5") show organisers which cards go together.
+- **QR codes** — add checkpoints (one location per line) with their decoy cards, and add standalone decoys. Change the number of cards at any location, see which card is real at the moment (this updates live), shuffle by hand, and print cut-out cards on A4. Under each card, note where exactly it is hidden ("behind the plant pot"), so organisers can find every card later.
+- **Place names stay off paper** — a printed card shows only the hunt name and a number such as "Checkpoint #417 • Card 2". The real place name is kept on the dashboard, which shows the number next to each location. Every location gets a random number, and standalone decoys and the finish are printed as checkpoints too, so a card or a scrap of the sheet can't tell anyone where it goes or what it is. Only the start card says "Start".
 - **Settings** — welcome, finish and decoy-card messages, milestone count, decoys per new checkpoint, shuffle timing, the pause after a decoy, and the public base URL encoded in the QR codes.
 
 Hunts move from **draft → live → ended**. Players can't play a draft hunt, but a signed-in admin can ("Test as player").
@@ -28,7 +29,7 @@ Hunts move from **draft → live → ended**. Players can't play a draft hunt, b
 ## Design
 
 - **Colour chapters.** Each player screen is a full-screen field in an IEEE brand colour, and the colour tells you the state: blue is your clue, green means found or finished, yellow means a decoy or the wrong stop, cyan is information, navy is the closing section. Teams can read their state at a glance, even in bright sun.
-- **The logo.** The supplied logo is white on transparent. It is used as a CSS mask, so it takes the ink colour of whatever field it sits on (`public/brand/`). The print sheet uses a dark copy (`logo-ink.png`).
+- **The logo.** The supplied logo is white on transparent. It is used as a CSS mask, so it takes the ink colour of whatever field it sits on (`public/brand/`).
 - **The trace.** The progress track is drawn in the emblem's circuit-trace style: ring pads on a trace, one per milestone, ending at the destination node.
 - **Type.** General Sans throughout, loaded from Fontshare.
 - **Photograph.** "University of Colombo School of Computing" by Sameera Shaakunthala, [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/), via [Wikimedia Commons](https://commons.wikimedia.org/w/index.php?curid=50611869). It is shown duotone in IEEE blue (`public/img/ucsc-building.jpg`), with the credit in the footer of the join page.
@@ -65,7 +66,7 @@ Organiser sign-ins last 7 days. **Sign out** ends the session on the server, and
 1. Create a hunt and choose how many milestones each team visits.
 2. **QR codes** tab: add your checkpoint locations. Each one gets 1 real card plus decoy cards.
 3. **Paths & clues** tab: generate one path per team you expect, then write the starting clue and the clue for each milestone. Each clue points to that path's next location.
-4. **Settings**: set the public URL. Then print the QR cards and put each location's cards together at that spot.
+4. **Settings**: set the public URL. Then print the QR cards, put each location's cards together at that spot (cards with the same number go together), and note on the **QR codes** tab where each card went.
 5. Click **Go live**, and watch the **Live tracking** tab.
 
 ## Development

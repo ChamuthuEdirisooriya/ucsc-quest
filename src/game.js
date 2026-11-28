@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { tx } from './db.js';
+import { tx, freePublicNumber } from './db.js';
 
 // Errors whose message is safe to show to a player or admin.
 export class UserError extends Error {
@@ -144,7 +144,7 @@ export function getBundle(db, huntId, { overrides = {}, cards = true } = {}) {
 
   if (cards) {
     const rows = db.prepare(`
-      SELECT k.id, k.code_id, k.token, k.slot, (SELECT COUNT(*) FROM scans s WHERE s.card_id = k.id) AS scan_count
+      SELECT k.id, k.code_id, k.token, k.slot, k.spot, (SELECT COUNT(*) FROM scans s WHERE s.card_id = k.id) AS scan_count
       FROM cards k JOIN codes c ON c.id = k.code_id
       WHERE c.hunt_id = ? ORDER BY k.code_id, k.slot
     `).all(huntId);
@@ -221,8 +221,8 @@ export function validateHunt(bundle) {
     else firstStops.set(first, p.name);
   }
   for (const c of codes) {
-    if (c.kind === 'checkpoint' && c.usage.length === 0) warnings.push({ code_id: c.id, message: `Checkpoint "${c.label || `#${c.id}`}" is not in any path. Scanning it will just say "not your next stop".` });
-    if (c.kind === 'decoy' && !c.message.trim()) warnings.push({ code_id: c.id, message: `Decoy "${c.label || `#${c.id}`}" has no message.` });
+    if (c.kind === 'checkpoint' && c.usage.length === 0) warnings.push({ code_id: c.id, message: `Checkpoint "${c.label || `#${c.public_number}`}" is not in any path. Scanning it will just say "not your next stop".` });
+    if (c.kind === 'decoy' && !c.message.trim()) warnings.push({ code_id: c.id, message: `Decoy "${c.label || `#${c.public_number}`}" has no message.` });
   }
 
   return { errors, warnings };
@@ -276,9 +276,11 @@ function changePaths(db, huntId, change) {
 /* ---------------------------------------------------------------- codes */
 
 function insertCode(db, huntId, kind, label = '', message = '', cardCount = 1) {
+  // The start QR is handed out openly, so it needs no cover number.
+  const number = kind === 'start' ? null : freePublicNumber(db, huntId);
   const { lastInsertRowid } = db
-    .prepare('INSERT INTO codes (hunt_id, kind, label, message) VALUES (?, ?, ?, ?)')
-    .run(huntId, kind, label, message);
+    .prepare('INSERT INTO codes (hunt_id, kind, label, message, public_number) VALUES (?, ?, ?, ?, ?)')
+    .run(huntId, kind, label, message, number);
   const id = Number(lastInsertRowid);
   for (let slot = 1; slot <= cardCount; slot++) insertCard(db, id, slot);
   if (kind !== 'decoy') shuffleRealCard(db, id);
@@ -342,6 +344,17 @@ export function updateCode(db, id, { label, message, cards }) {
     if (cards !== undefined) setCardCount(db, id, Number(cards));
   });
   return getCode(db, id);
+}
+
+/** Note where exactly a printed card is hidden (organisers only). */
+export function updateCard(db, token, { spot }) {
+  const card = getCardByToken(db, token);
+  if (!card) throw new UserError('This QR card no longer exists. Reload the page.', 404);
+  if (spot !== undefined) {
+    if (spot !== null && typeof spot !== 'string') throw new UserError('Describe the spot in words.');
+    db.prepare('UPDATE cards SET spot = ? WHERE id = ?').run((spot ?? '').trim(), card.id);
+  }
+  return getCard(db, card.id);
 }
 
 /** Add or remove printed cards at a location (cards are removed from the highest slot down). */
@@ -915,7 +928,8 @@ export function liveData(db, huntId) {
 function describeCode(code) {
   if (!code) return '';
   if (code.label) return code.label;
-  return `${code.kind[0].toUpperCase()}${code.kind.slice(1)} #${code.id}`;
+  const kind = `${code.kind[0].toUpperCase()}${code.kind.slice(1)}`;
+  return code.public_number ? `${kind} #${code.public_number}` : kind;
 }
 
 export function teamDetail(db, teamId) {

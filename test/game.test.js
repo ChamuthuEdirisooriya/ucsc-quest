@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { openDb } from '../src/db.js';
 import * as game from '../src/game.js';
 
@@ -543,4 +546,74 @@ test('the pause after a decoy must be 0 to 600 whole seconds', () => {
   const team = game.registerTeam(db, huntId, 'Zero', game.getBundle(db, huntId).codes.find((c) => c.kind === 'start').cards[0]);
   assert.throws(() => game.updateTeam(db, team.id, { name: 'Renamed', progress: null }), /Progress must be/);
   assert.equal(game.getTeamByToken(db, huntId, team.token).name, 'Zero');
+});
+
+test('every location but the start gets its own random printed number, which never changes', () => {
+  const { db, huntId } = setup({ checkpoints: 8 });
+  const codes = game.getBundle(db, huntId).codes;
+  const start = codes.find((c) => c.kind === 'start');
+  assert.equal(start.public_number, null); // handed out openly, so it needs no cover
+  const numbered = codes.filter((c) => c.kind !== 'start');
+  const numbers = numbered.map((c) => c.public_number);
+  assert.ok(numbers.every((n) => Number.isInteger(n) && n >= 100 && n <= 999));
+  assert.equal(new Set(numbers).size, numbers.length);
+
+  const spot = numbered.find((c) => c.kind === 'checkpoint');
+  game.updateCode(db, spot.id, { label: 'Renamed', cards: 7 });
+  assert.equal(game.getCode(db, spot.id).public_number, spot.public_number);
+  // Numbers only have to be unique within a hunt: another hunt may use the same one.
+  const other = game.createHunt(db, { name: 'Other', milestones: 1 });
+  const [elsewhere] = game.createCodes(db, other, 'checkpoint', [{ label: 'x' }]);
+  const otherFinish = game.getBundle(db, other).codes.find((c) => c.kind === 'finish').public_number;
+  const shared = numbered.find((c) => c.public_number !== otherFinish);
+  const reuse = db.prepare('UPDATE codes SET public_number = ? WHERE id = ?');
+  assert.doesNotThrow(() => reuse.run(shared.public_number, elsewhere));
+  assert.throws(() => reuse.run(shared.public_number, numbered.find((c) => c.id !== shared.id).id), /UNIQUE/);
+});
+
+test('each card keeps a note of where exactly it is hidden', () => {
+  const { db, huntId } = setup();
+  const spot = game.getBundle(db, huntId).codes.find((c) => c.kind === 'checkpoint');
+  const [first, second] = spot.cards;
+  assert.equal(first.spot, '');
+  assert.equal(game.updateCard(db, first.token, { spot: '  Under the left stair rail ' }).spot, 'Under the left stair rail');
+  const cards = game.getBundle(db, huntId).codes.find((c) => c.id === spot.id).cards;
+  assert.equal(cards.find((k) => k.id === first.id).spot, 'Under the left stair rail');
+  assert.equal(cards.find((k) => k.id === second.id).spot, '');
+  assert.equal(game.updateCard(db, first.token, { spot: null }).spot, ''); // cleared, not the word "null"
+  assert.throws(() => game.updateCard(db, first.token, { spot: 5 }), /in words/);
+
+  // A deleted card's id goes to the next new card; its token never does.
+  const [temp] = game.createCodes(db, huntId, 'decoy', [{ label: 'Temporary' }]);
+  const gone = game.getBundle(db, huntId).codes.find((c) => c.id === temp).cards[0];
+  game.deleteCode(db, temp);
+  game.setCardCount(db, spot.id, spot.cards.length + 1);
+  assert.equal(game.getBundle(db, huntId).codes.find((c) => c.id === spot.id).cards.at(-1).id, gone.id);
+  assert.throws(() => game.updateCard(db, gone.token, { spot: 'Under the bench' }), /no longer exists/);
+});
+
+test('an older database gets printed numbers and card spots when it opens', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hunt-'));
+  let reopened;
+  // Close before deleting: Windows cannot delete an open database file.
+  t.after(() => {
+    reopened?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const file = path.join(dir, 'old.db');
+  const db = openDb(file);
+  const huntId = game.createHunt(db, { name: 'Old', milestones: 2 });
+  game.createCodes(db, huntId, 'checkpoint', [{ label: 'Library' }, { label: 'Fountain' }]);
+  // Turn it back into a database from before these columns existed.
+  db.exec('DROP INDEX idx_codes_public_number; ALTER TABLE codes DROP COLUMN public_number; ALTER TABLE cards DROP COLUMN spot');
+  db.close();
+
+  reopened = openDb(file);
+  const codes = game.getBundle(reopened, huntId).codes;
+  assert.equal(codes.find((c) => c.kind === 'start').public_number, null);
+  const numbers = codes.filter((c) => c.kind !== 'start').map((c) => c.public_number);
+  assert.equal(numbers.length, 3);
+  assert.ok(numbers.every((n) => n >= 100 && n <= 999));
+  assert.equal(new Set(numbers).size, 3);
+  assert.ok(codes.every((c) => c.cards.every((k) => k.spot === '')));
 });

@@ -94,7 +94,7 @@ function pathVars(hex) {
 }
 
 const KIND_NAMES = { start: 'Start', checkpoint: 'Checkpoint', decoy: 'Decoy', finish: 'Finish' };
-const codeName = (c) => c?.label || `${KIND_NAMES[c?.kind] ?? 'QR'} #${c?.id ?? ''}`;
+const codeName = (c) => c?.label || (c?.public_number ? `${KIND_NAMES[c.kind]} #${c.public_number}` : KIND_NAMES[c?.kind] ?? 'QR');
 const cardSuffix = (s) => (s.card_total > 1 && s.card_slot ? ` · card ${s.card_slot}` : '');
 
 let dialogCount = 0;
@@ -677,31 +677,30 @@ async function codesTab(data, root) {
   const pathById = new Map(paths.map((p) => [p.id, p]));
   const byKind = (k) => codes.filter((c) => c.kind === k);
   const cardTotal = (k) => byKind(k).reduce((n, c) => n + c.cards.length, 0);
-  const thumbs = new Map(); // card id -> thumbnail element, to highlight the real card live
+  const thumbs = new Map(); // card token -> thumbnail element, to highlight the real card live
+  const spots = new Map(); // card token -> its "exact spot" field, to show other organisers' notes (ids of deleted cards are reused)
   const shuffleNotes = new Map(); // code id -> element showing the next shuffle time
 
   const printDialog = () => {
     const kinds = { start: true, checkpoint: true, decoy: true, finish: true };
-    const labels = h('input', { type: 'checkbox', checked: true });
     const chosen = () => Object.keys(kinds).filter((k) => kinds[k]);
     const open = h('button', { class: 'btn primary', onclick: () => {
-      window.open(`/admin/print/${hunt.id}?kinds=${chosen().join(',')}&labels=${labels.checked ? 1 : 0}`, '_blank');
+      window.open(`/admin/print/${hunt.id}?kinds=${chosen().join(',')}`, '_blank');
       dlg.close();
     } }, 'Open printable sheet');
     const dlg = modal('Print QR codes', [
-      h('p', { class: 'muted', style: { marginTop: 0 } }, 'All cards look the same, whether they are real or decoys. The placement notes tell you which cards go together at the same spot (“card 2 of 5”). Cut or fold them off before you put the cards out.'),
+      h('p', { class: 'muted', style: { marginTop: 0 } }, 'Each card shows the hunt name and a number like “Checkpoint #417 • Card 2”, never the place. Decoys and the finish are numbered the same way, so a card gives nothing away. Cards with the same number go together at one place; this tab says which.'),
       h('div', { class: 'row', style: { marginBottom: '14px' } }, Object.keys(kinds).map((k) =>
         h('label', { class: 'check' },
           h('input', { type: 'checkbox', checked: true, onchange: (e) => { kinds[k] = e.target.checked; open.disabled = !chosen().length; } }),
-          h('span', {}, `${KIND_NAMES[k]} (${cardTotal(k)} cards)`)))),
-      h('label', { class: 'check', style: { marginBottom: '18px' } }, labels, h('span', {}, 'Include placement notes for organisers')),
+          h('span', {}, `${KIND_NAMES[k]} (${cardTotal(k)} card${cardTotal(k) === 1 ? '' : 's'})`)))),
       open,
     ]);
   };
 
   const cardModal = (c, card) => {
     const link = h('input', { class: 'qr-link', readonly: true, value: card.url, 'aria-label': 'Link in this QR code', onfocus: (e) => e.target.select() });
-    modal(`${codeName(c)}${c.cards.length > 1 ? ` · card ${card.slot} of ${c.cards.length}` : ''}`, [
+    modal(`${c.label ? `${c.label} · ` : ''}${c.public_name}${c.kind === 'start' ? '' : ` • Card ${card.slot}`}`, [
       h('img', { class: 'qr-big', src: `/api/cards/${card.id}/qr.svg`, alt: `QR ${card.token}` }),
       h('div', { class: 'qr-side' },
         link,
@@ -714,7 +713,7 @@ async function codesTab(data, root) {
 
   const codeRow = (c) => {
     const multi = c.cards.length > 1 && c.kind !== 'decoy';
-    const label = h('input', { value: c.label, placeholder: c.kind === 'decoy' ? 'Where you will plant it (organisers only)' : 'Location name (organisers only)' });
+    const label = h('input', { value: c.label, placeholder: c.kind === 'decoy' ? 'Where you will plant it (organisers only, never printed)' : 'Location name (organisers only, never printed)' });
     const message = c.kind === 'decoy'
       ? h('textarea', { class: 'clue', rows: 2, value: c.message, placeholder: 'Message shown to anyone who scans this decoy…' })
       : null;
@@ -736,10 +735,21 @@ async function codesTab(data, root) {
     const strip = h('div', { class: 'cards-strip' }, c.cards.map((k) => {
       const el = h('button', { class: `card-thumb ${multi && k.id === c.real_card_id ? 'real' : ''}`, title: `Card ${k.slot} · ${k.token} · ${k.scan_count} scans`, onclick: () => cardModal(c, k) },
         h('img', { src: `/api/cards/${k.id}/qr.svg`, alt: `QR card ${k.slot}`, loading: 'lazy' }),
-        h('span', {}, multi ? `#${k.slot}` : k.token),
+        h('span', {}, `Card ${k.slot}`),
         multi ? h('em', {}, 'real now') : null);
-      thumbs.set(k.id, el);
-      return el;
+      thumbs.set(k.token, el);
+      const spot = h('input', { class: 'spot', value: k.spot, placeholder: 'Exact spot', 'aria-label': `Where card ${k.slot} is hidden (organisers only)` });
+      const entry = { spot, card: k, lastSent: null, savedAt: 0 };
+      spot.addEventListener('change', async () => {
+        const sent = entry.lastSent = spot.value;
+        const updated = await attempt(() => api('PUT', `/cards/${k.token}`, { spot: sent }), 'Saved');
+        if (!updated || sent !== entry.lastSent) return; // a newer save of this card is on its way
+        k.spot = updated.spot;
+        entry.savedAt = Date.now();
+        if (spot.value === sent) spot.value = updated.spot; // not if the organiser has typed on since
+      });
+      spots.set(k.token, entry);
+      return h('div', { class: 'card-tile' }, el, spot);
     }));
 
     let cardControls = null;
@@ -763,14 +773,17 @@ async function codesTab(data, root) {
 
     return h('div', { class: 'panel code' },
       h('div', {},
-        h('div', { class: 'row', style: { marginBottom: '6px' } }, h('span', { class: `kind ${c.kind}` }, KIND_NAMES[c.kind]), note ? h('span', { class: 'muted' }, note) : null),
+        h('div', { class: 'row', style: { marginBottom: '6px' } },
+          h('span', { class: `kind ${c.kind}` }, KIND_NAMES[c.kind]),
+          h('span', { class: 'printed-as', title: 'What the printed cards say instead of the place' }, 'Printed as ', h('b', {}, c.public_name)),
+          note ? h('span', { class: 'muted' }, note) : null),
         label,
         message ? h('div', { style: { marginTop: '8px' } }, message) : null,
         strip,
         cardControls,
         h('div', { class: 'meta' }, h('span', {}, `${c.scan_count} scans`), usage ? ['·', usage] : null)),
       h('div', { class: 'side' },
-        h('a', { class: 'btn small', href: `/admin/print/${hunt.id}?ids=${c.id}&labels=1`, target: '_blank' }, c.cards.length > 1 ? `Print ${c.cards.length} cards` : 'Print'),
+        h('a', { class: 'btn small', href: `/admin/print/${hunt.id}?ids=${c.id}`, target: '_blank' }, c.cards.length > 1 ? `Print ${c.cards.length} cards` : 'Print'),
         ['checkpoint', 'decoy'].includes(c.kind) ? h('button', { class: 'btn small danger', onclick: async () => {
           if (!confirm(`Delete this ${c.kind} and its ${c.cards.length} card(s)? Printed copies will stop working.`)) return;
           if (await attempt(() => api('DELETE', `/codes/${c.id}`), 'Deleted')) route();
@@ -778,13 +791,22 @@ async function codesTab(data, root) {
     );
   };
 
-  // Keep the "real now" highlight current while players scan (and as timed shuffles fall due).
+  // Keep the "real now" highlight current while players scan (and as timed shuffles fall due),
+  // and show the spots other organisers note. A field being typed in, or holding text not
+  // saved yet, is left alone.
   async function refreshReal() {
+    const began = Date.now();
     const fresh = await api('GET', `/hunts/${hunt.id}`).catch(() => null);
     if (!fresh) return;
     for (const c of fresh.codes) {
+      for (const k of c.cards) {
+        const entry = spots.get(k.token);
+        if (!entry || entry.spot === document.activeElement || entry.spot.value !== entry.card.spot) continue;
+        if (entry.savedAt >= began) continue; // this answer may be older than the save
+        entry.spot.value = entry.card.spot = k.spot;
+      }
       if (c.kind === 'decoy' || c.cards.length < 2) continue;
-      for (const k of c.cards) thumbs.get(k.id)?.classList.toggle('real', k.id === c.real_card_id);
+      for (const k of c.cards) thumbs.get(k.token)?.classList.toggle('real', k.id === c.real_card_id);
       const note = shuffleNotes.get(c.id);
       if (note) note.textContent = `next shuffle ${untilText(c.next_shuffle_at)}`;
     }

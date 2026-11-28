@@ -390,19 +390,24 @@ export function messagePage(title, text, { huntName = '', link = null } = {}) {
 
 /* ---------------------------------------------------------------- print sheet */
 
-const KIND_LABEL = { start: 'Start', checkpoint: 'Checkpoint', decoy: 'Decoy', finish: 'Finish' };
+/**
+ * What a printed card says about its location: never the real place, and the
+ * same word for every kind, so nobody holding a card or a scrap of the sheet
+ * can tell where it goes, or whether it is a decoy or the finish.
+ */
+export function publicName(code) {
+  return code.kind === 'start' ? 'Start' : `Checkpoint #${code.public_number}`;
+}
 
-/** Printable sheet of QR cards. `cards` = [{ code, card, svg, usage }] */
-export function printPage(hunt, cards, { labels }) {
-  const items = cards.map(({ code, card, svg, usage }) => `
+/** Printable sheet of QR cards. `cards` = [{ code, card, svg }] */
+export function printPage(hunt, cards) {
+  const items = cards.map(({ code, card, svg }) => `
     <figure class="card">
-      <img class="brand" src="/brand/logo-ink.png" alt="UCSC IEEE Student Branch">
       <div class="qr">${svg}</div>
       <figcaption>
         <b>${esc(hunt.name)}</b>
-        <span>${esc(card.token)}</span>
+        <span>${esc(publicName(code))}${code.kind === 'start' ? '' : ` • Card ${card.slot}`}</span>
       </figcaption>
-      ${labels ? `<p class="placement"><b>${KIND_LABEL[code.kind]}</b> · ${esc(code.label || `#${code.id}`)}${code.cards.length > 1 ? ` · card ${card.slot} of ${code.cards.length}` : ''}${usage ? `<br>${esc(usage)}` : ''}</p>` : ''}
     </figure>`).join('');
 
   return `<!doctype html>
@@ -415,13 +420,11 @@ export function printPage(hunt, cards, { labels }) {
   .top { display: flex; gap: 16px; align-items: center; padding: 14px 20px; background: #00629b; color: #fff; font-size: 15px; }
   .top button { font: 600 15px/1 "General Sans", ui-sans-serif, system-ui, sans-serif; padding: 10px 18px; border: 0; border-radius: 0; background: #ffc72c; color: #0a1628; cursor: pointer; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8mm; width: 190mm; margin: 10mm auto; }
-  /* the dashed outline is the cut line */
-  .card { margin: 0; padding: 5mm; background: #fff; outline: 0.3mm dashed #9aa3ad; break-inside: avoid; display: flex; flex-direction: column; gap: 3mm; }
-  .brand { width: 100%; height: auto; display: block; }
+  /* the dashed border is the cut line */
+  .card { margin: 0; padding: 5mm; background: #fff; border: 0.3mm dashed #9aa3ad; break-inside: avoid; display: flex; flex-direction: column; gap: 3mm; }
   .qr svg { width: 100%; height: auto; display: block; }
-  figcaption { display: flex; justify-content: space-between; align-items: baseline; gap: 2mm; font-size: 10pt; }
-  figcaption span { font-size: 8pt; font-variant-numeric: tabular-nums; color: #3c4a5c; }
-  .placement { margin: 0; padding: 2mm; background: #fff2c9; font-size: 8pt; line-height: 1.35; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  figcaption { display: flex; flex-direction: column; gap: 0.8mm; font-size: 10pt; line-height: 1.25; }
+  figcaption span { font-size: 8.5pt; color: #3c4a5c; font-variant-numeric: tabular-nums; }
   @media print {
     body { background: #fff; }
     .top { display: none; }
@@ -431,7 +434,7 @@ export function printPage(hunt, cards, { labels }) {
 </style></head>
 <body>
   <div class="top">${cards.length
-    ? `<button onclick="print()">Print</button><span>${cards.length} QR cards. Cut along the dashed lines.${labels ? ' Cards marked “card x of y” go together at the same spot; cut off the yellow placement notes first.' : ''}</span>`
+    ? `<button onclick="print()">Print</button><span>${cards.length} QR cards. Cut along the dashed lines. Cards show a number, never the place: the QR codes tab on the dashboard says which place each number is.</span>`
     : '<span>No QR cards match this selection. Go back and tick at least one kind of card.</span>'}</div>
   <div class="grid">${items}</div>
 </body></html>`;

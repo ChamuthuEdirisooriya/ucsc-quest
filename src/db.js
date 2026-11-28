@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -34,12 +35,15 @@ CREATE TABLE IF NOT EXISTS hunts (
 
 -- A location in the hunt. 'start' and 'finish' are shared by all teams,
 -- 'checkpoint' locations are used by paths, standalone 'decoy' locations only
--- show a message.
+-- show a message. The label (the real place) is for organisers only: printed
+-- cards show public_number instead, as "Checkpoint #417" whatever the kind,
+-- so a card or a scrap of the sheet never gives the place away.
 CREATE TABLE IF NOT EXISTS codes (
   id              INTEGER PRIMARY KEY,
   hunt_id         INTEGER NOT NULL REFERENCES hunts(id) ON DELETE CASCADE,
   kind            TEXT NOT NULL CHECK (kind IN ('start', 'checkpoint', 'decoy', 'finish')),
   label           TEXT NOT NULL DEFAULT '',
+  public_number   INTEGER,
   message         TEXT NOT NULL DEFAULT '',
   real_card_id    INTEGER,
   next_shuffle_at TEXT,
@@ -53,7 +57,8 @@ CREATE TABLE IF NOT EXISTS cards (
   id      INTEGER PRIMARY KEY,
   code_id INTEGER NOT NULL REFERENCES codes(id) ON DELETE CASCADE,
   token   TEXT NOT NULL UNIQUE,
-  slot    INTEGER NOT NULL
+  slot    INTEGER NOT NULL,
+  spot    TEXT NOT NULL DEFAULT '' -- where exactly the card is hidden (organisers only)
 );
 
 CREATE TABLE IF NOT EXISTS paths (
@@ -149,6 +154,24 @@ function migrate(db) {
   }
   if (!hasColumn(db, 'hunts', 'decoy_cooldown')) db.exec('ALTER TABLE hunts ADD COLUMN decoy_cooldown INTEGER NOT NULL DEFAULT 30');
   if (!hasColumn(db, 'teams', 'decoy_at')) db.exec('ALTER TABLE teams ADD COLUMN decoy_at TEXT');
+  if (!hasColumn(db, 'cards', 'spot')) db.exec("ALTER TABLE cards ADD COLUMN spot TEXT NOT NULL DEFAULT ''");
+  if (!hasColumn(db, 'codes', 'public_number')) db.exec('ALTER TABLE codes ADD COLUMN public_number INTEGER');
+  const unnumbered = db.prepare("SELECT id, hunt_id FROM codes WHERE kind != 'start' AND public_number IS NULL ORDER BY id").all();
+  const number = db.prepare('UPDATE codes SET public_number = ? WHERE id = ?');
+  for (const c of unnumbered) number.run(freePublicNumber(db, c.hunt_id), c.id);
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_codes_public_number ON codes(hunt_id, public_number)');
+}
+
+/**
+ * A random number for a location's printed cards that is not yet used in the
+ * hunt. Random rather than counting up, so the numbers do not reveal which
+ * locations were added together (checkpoints first, then decoys) or the finish.
+ */
+export function freePublicNumber(db, huntId) {
+  const taken = new Set(db.prepare('SELECT public_number AS n FROM codes WHERE hunt_id = ? AND public_number IS NOT NULL').all(huntId).map((r) => r.n));
+  const free = [];
+  for (let n = 100; n <= 999; n++) if (!taken.has(n)) free.push(n);
+  return free.length ? free[crypto.randomInt(free.length)] : Math.max(...taken) + 1;
 }
 
 export function tx(db, fn) {

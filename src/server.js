@@ -206,7 +206,7 @@ export function createApp({ db, adminPassword, trustProxy = false }) {
 
   // Where a team lands after scanning a decoy. `card` is a standalone decoy's
   // token; its own message is shown only if this team really scanned that card.
-  // The token is printed under every QR, so knowing it proves nothing, and a
+  // The token is in every QR's link, so knowing it proves nothing, and a
   // paused team must not be able to tell a standalone decoy apart by its message.
   app.get('/play/:huntId/decoy', (req, res) => {
     const hunt = game.getHunt(db, req.params.huntId);
@@ -313,7 +313,10 @@ export function createApp({ db, adminPassword, trustProxy = false }) {
   api.get('/hunts/:id', (req, res) => {
     const bundle = need(game.getBundle(db, req.params.id), 'Hunt not found.');
     const teamCount = db.prepare('SELECT COUNT(*) AS n FROM teams WHERE hunt_id = ?').get(bundle.hunt.id).n;
-    for (const c of bundle.codes) for (const k of c.cards) k.url = cardUrl(req, k);
+    for (const c of bundle.codes) {
+      c.public_name = views.publicName(c); // what its printed cards say instead of the place
+      for (const k of c.cards) k.url = cardUrl(req, k);
+    }
     res.json({ ...bundle, team_count: teamCount, issues: game.validateHunt(bundle) });
   });
 
@@ -354,6 +357,10 @@ export function createApp({ db, adminPassword, trustProxy = false }) {
     game.deleteCode(db, req.params.id);
     res.json({ ok: true });
   });
+
+  // By token, not id: SQLite hands a deleted card's id to the next new card, so a stale
+  // dashboard saving by id could put its note on a different card.
+  api.put('/cards/:token', (req, res) => res.json(game.updateCard(db, req.params.token, req.body)));
 
   api.get('/cards/:id/qr.svg', async (req, res) => {
     const card = need(game.getCard(db, req.params.id), 'QR not found.');
@@ -432,15 +439,17 @@ export function createApp({ db, adminPassword, trustProxy = false }) {
     const list = (value) => String(value).split(',').filter(Boolean);
     const kinds = req.query.kinds === undefined ? ['start', 'checkpoint', 'decoy', 'finish'] : list(req.query.kinds);
     const only = req.query.ids === undefined ? null : new Set(list(req.query.ids).map(Number));
-    const pathName = new Map(bundle.paths.map((p) => [p.id, p.name]));
-    const codes = bundle.codes.filter((c) => kinds.includes(c.kind) && (!only || only.has(c.id)));
+    // Start first, then by printed number: easy to match against the dashboard, and the
+    // finish and standalone decoys no longer come last in the order they were added.
+    const codes = bundle.codes
+      .filter((c) => kinds.includes(c.kind) && (!only || only.has(c.id)))
+      .sort((a, b) => (a.public_number ?? 0) - (b.public_number ?? 0));
     const cards = await Promise.all(codes.flatMap((code) => code.cards.map(async (card) => ({
       code,
       card,
       svg: await QRCode.toString(cardUrl(req, card), { type: 'svg', margin: 0, errorCorrectionLevel: 'M' }),
-      usage: code.usage.map((u) => `${pathName.get(u.path_id)} #${u.position}`).join(', '),
     }))));
-    res.send(views.printPage(bundle.hunt, cards, { labels: req.query.labels === '1' }));
+    res.send(views.printPage(bundle.hunt, cards));
   });
 
   app.get('/', (req, res) => res.redirect('/admin/'));

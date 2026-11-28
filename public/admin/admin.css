@@ -259,12 +259,19 @@ tbody tr.click:hover { background: var(--yellow-soft); }
 .kind.start, .kind.finish { background: var(--ink); color: #fff; }
 .kind.checkpoint { background: var(--blue); color: #fff; }
 .kind.decoy { background: var(--yellow); color: var(--ink); }
+.printed-as { font-size: 14px; color: var(--muted); }
+.printed-as b { color: var(--ink); font-variant-numeric: tabular-nums; }
 .cards-strip { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+/* each card: its QR on top, where it is hidden underneath */
+.card-tile { display: flex; flex-direction: column; gap: 4px; width: 132px; }
+.card-tile .card-thumb { align-self: stretch; }
+.card-tile .spot { padding: 5px 7px; font-size: 13px; }
+@media (pointer: coarse) { .card-tile .spot { font-size: 16px; } } /* smaller text makes phones zoom in on focus, upright or sideways */
 .card-thumb { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 6px 5px; border: 0; background: var(--sunk); cursor: zoom-in; font: 600 13px var(--font); color: var(--muted); transition: transform 140ms var(--ease-out), background-color 180ms ease; }
 .card-thumb img { width: 68px; height: 68px; display: block; background: #fff; }
-.card-thumb em { display: none; font-style: normal; font-size: 12px; font-weight: 700; color: var(--ink); }
+.card-thumb em { visibility: hidden; font-style: normal; font-size: 12px; font-weight: 700; color: var(--ink); }
 .card-thumb.real { background: var(--yellow); color: var(--ink); }
-.card-thumb.real em { display: block; }
+.card-thumb.real em { visibility: visible; } /* the line is always kept, so the spot fields stay in a row */
 .card-thumb:hover { transform: translateY(-2px); }
 .card-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; font-size: 15px; }
 .card-controls input { padding: 5px 8px; }
@@ -330,6 +337,7 @@ dialog .body { padding: 20px; }
   .stat b { font-size: 34px; }
   .panel.code { grid-template-columns: 1fr; }
   .card-thumb img { width: 54px; height: 54px; }
+  .card-tile { width: calc(50% - 4px); }
   .panel.code .side { flex-direction: row; justify-content: flex-start; flex-wrap: wrap; }
   .hide-sm { display: none; }
   .show-sm { display: inline; }
