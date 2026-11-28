@@ -154,8 +154,10 @@ export function createApp({ db, adminPassword, trustProxy = false }) {
       case 'no-team': return res.send(views.noTeamPage(hunt));
       case 'found': return res.redirect(303, `/play/${hunt.id}?s=found&n=${result.position}`);
       case 'again': return res.redirect(303, `/play/${hunt.id}?s=again&n=${result.position}`);
-      case 'off-path': return res.redirect(303, `/play/${hunt.id}?s=nope`);
-      case 'early': return res.redirect(303, `/play/${hunt.id}?s=early&n=${result.progress}&t=${result.total}`);
+      // The finish scanned too early looks like any other wrong stop, so a team
+      // cannot learn where the finish is before it has every milestone.
+      case 'off-path':
+      case 'early': return res.redirect(303, `/play/${hunt.id}?s=nope`);
       case 'finished': return res.redirect(303, `/play/${hunt.id}`);
     }
   });

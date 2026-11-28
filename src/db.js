@@ -94,7 +94,8 @@ CREATE TABLE IF NOT EXISTS teams (
   progress_at  TEXT NOT NULL DEFAULT ${NOW},
   last_seen_at TEXT NOT NULL DEFAULT ${NOW},
   finished_at  TEXT,
-  -- When the team last scanned a decoy while searching. It is paused for the
+  -- When the team last made a wrong scan (a decoy, a stop off its path or too
+  -- far ahead, or the finish too early) while searching. It is paused for the
   -- hunt's current decoy_cooldown from then, so changing the setting applies at once.
   decoy_at     TEXT,
   UNIQUE (hunt_id, join_code)

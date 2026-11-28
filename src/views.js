@@ -127,7 +127,7 @@ function trace(progress, total, finished) {
   return `<svg class="trace" viewBox="0 0 ${W} ${H}" role="img" aria-label="${progress} of ${total} milestones found${finished ? ', finished' : ''}">${svg}</svg>`;
 }
 
-/* ---------------------------------------------------------------- decoy pause */
+/* ---------------------------------------------------------- wrong-scan pause */
 
 const clockText = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
@@ -149,7 +149,6 @@ const FLASH = {
   found: (q) => ({ field: 'f-green', title: `Milestone ${q.n} found`, text: 'Your next clue is below.' }),
   again: (q) => ({ field: 'f-cyan', title: 'Already found', text: `You found milestone ${q.n} earlier. Your current clue is below.` }),
   nope: () => ({ field: 'f-yellow', title: 'Not your next stop', text: 'This code is not the one your clue points to. Read the clue again.' }),
-  early: (q) => ({ field: 'f-yellow', title: 'Not yet', text: `This is the final destination, but you have ${q.n} of ${q.t} milestones. Come back with all of them.` }),
   welcome: () => ({ field: 'f-green', title: 'You’re in', text: 'Keep this phone for every code you scan.' }),
   rejoined: () => ({ field: 'f-cyan', title: 'Phone linked', text: 'Scans from this phone now count for your team.' }),
 };
@@ -180,6 +179,8 @@ export function teamPage(view, query = {}) {
 
   // Only the messages defined above; never inherited keys like `constructor`.
   const flash = Object.hasOwn(FLASH, query.s) ? FLASH[query.s](query) : null;
+  // A wrong scan paused the team; the countdown below the clue can be off-screen.
+  if (flash && cooldown && hunt.status !== 'ended' && query.s === 'nope') flash.text += ` This scan paused your team for ${hunt.decoy_cooldown} seconds.`;
   const seeking = progress >= total ? 'Find the final destination' : `Find milestone ${progress + 1}`;
   const flashHtml = flash ? `
     <section class="field ${flash.field}" role="status">
@@ -335,7 +336,7 @@ export function decoyPage(hunt, message, team, { seconds = 0 } = {}) {
 }
 
 /**
- * A scan while the team is paused after a decoy: nothing was checked. `card`
+ * A scan while the team is paused after a wrong scan: nothing was checked. `card`
  * (when known) is offered again once the pause is over.
  */
 export function cooldownPage(hunt, team, seconds, card = null) {
@@ -345,7 +346,7 @@ export function cooldownPage(hunt, team, seconds, card = null) {
     <div class="inner">${bar(`<span>${esc(team.name)}</span>`)}</div>
     <div class="inner body rise">
       <h1 class="huge">Hold on</h1>
-      <p class="lead">${seconds ? 'Your team hit a decoy, so scanning is paused for a moment. This card was not checked.' : 'The pause is over, but this card was not checked yet.'}</p>
+      <p class="lead">${seconds ? 'Your team scanned a wrong code, so scanning is paused for a moment. This card was not checked.' : 'The pause is over, but this card was not checked yet.'}</p>
       ${seconds ? pauseBox(seconds, after) : after}
       <p><a href="/play/${hunt.id}">Back to your clue</a></p>
     </div>

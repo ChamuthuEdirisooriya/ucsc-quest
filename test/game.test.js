@@ -6,7 +6,7 @@ import path from 'node:path';
 import { openDb } from '../src/db.js';
 import * as game from '../src/game.js';
 
-// The pause after a decoy is off unless a test turns it on: most tests scan several decoys in a row.
+// The pause after a wrong scan is off unless a test turns it on: most tests scan several wrong cards in a row.
 function setup({ milestones = 3, checkpoints = 5, paths = 3, cooldown = 0 } = {}) {
   const db = openDb(':memory:');
   const huntId = game.createHunt(db, { name: 'Test hunt', milestones });
@@ -86,7 +86,7 @@ test('a shared QR gives each path its own clue; other paths see off-path', () =>
   const pb = game.createPath(db, huntId);
   game.savePath(db, pa, { start_clue: 'go', steps: [{ code_id: shared, clue: 'A: shared -> A only' }, { code_id: onlyA, clue: 'A: to finish' }] });
   game.savePath(db, pb, { start_clue: 'go', steps: [{ code_id: onlyB, clue: 'B: to shared' }, { code_id: shared, clue: 'B: shared -> finish' }] });
-  game.updateHunt(db, huntId, { status: 'live' });
+  game.updateHunt(db, huntId, { status: 'live', decoy_cooldown: 0 }); // B scans two wrong stops in a row
   const start = game.getBundle(db, huntId).codes.find((c) => c.kind === 'start').cards[0];
 
   let a = game.registerTeam(db, huntId, 'A', start);
@@ -254,7 +254,7 @@ test('a finished team checking cards at the finish does not pin the real card th
   game.updateCode(db, finish, { cards: 2 });
   const first = real(db, finish);
   assert.equal(game.scanCard(db, first, team).type, 'finished');
-  assert.equal(game.scanCard(db, first, team).type, 'decoy'); // a teammate scans the same card again
+  assert.equal(game.scanCard(db, first, team).type, 'finished'); // a teammate scans the same card again
 
   assert.equal(later(db, finish, Date.now() + 11 * 60_000), first.id);
 });
@@ -427,7 +427,7 @@ test('bad input is rejected with a clear message', () => {
 
 const scanCount = (db) => db.prepare('SELECT COUNT(*) AS n FROM scans').get().n;
 
-test('new hunts pause a team for 30 seconds after a decoy', () => {
+test('new hunts pause a team for 30 seconds after a wrong scan', () => {
   const db = openDb(':memory:');
   assert.equal(game.getHunt(db, game.createHunt(db, { name: 'Fresh', milestones: 2 })).decoy_cooldown, 30);
 });
@@ -459,7 +459,36 @@ test('a decoy pauses the team; scans while paused change nothing; then scans cou
   assert.equal(game.scanCard(db, realCard, team, t0 + 30_000).type, 'found');
 });
 
-test('the pause holds only the team that hit the decoy, and can be turned off', () => {
+test('a stop off the path, one too far ahead, or the finish too early pauses the team too; an old milestone does not', () => {
+  const { db, huntId, start, finish } = setup({ cooldown: 30 });
+  const team = game.registerTeam(db, huntId, 'Wanderers', start);
+  const steps = stepsOf(db, huntId, team);
+  const onPath = new Set(steps.map((s) => s.code_id));
+  const offPath = game.getBundle(db, huntId).codes.find((c) => c.kind === 'checkpoint' && !onPath.has(c.id)).id;
+  let t = Date.now();
+  const expectPause = (card, type) => {
+    assert.equal(game.scanCard(db, card, team, t).type, type);
+    assert.equal(game.cooldownLeft(db, team.id, t), 30);
+    t += 30_000;
+  };
+
+  expectPause(real(db, offPath), 'off-path');
+  expectPause(real(db, steps[1].code_id), 'off-path'); // further ahead than the next stop
+  expectPause(real(db, finish), 'early');
+
+  // The card that earned the milestone, scanned again after the real QR moved on to another card.
+  const earned = real(db, steps[0].code_id);
+  assert.equal(game.scanCard(db, earned, team, t).type, 'found');
+  assert.notEqual(real(db, steps[0].code_id).id, earned.id);
+  assert.deepEqual(game.scanCard(db, earned, team, t), { type: 'again', position: 1, total: 3 });
+  // Another team gets nothing from that card: for it, it is just a decoy now.
+  const other = game.registerTeam(db, huntId, 'Copycats', start);
+  assert.equal(game.scanCard(db, earned, other, t).type, 'decoy');
+  assert.equal(game.scanCard(db, real(db, steps[0].code_id), team, t).type, 'again');
+  assert.equal(game.cooldownLeft(db, team.id, t), 0);
+});
+
+test('the pause holds only the team that scanned wrong, and can be turned off', () => {
   const { db, huntId, start, decoy } = setup({ cooldown: 45 });
   const paused = game.registerTeam(db, huntId, 'Paused', start);
   const free = game.registerTeam(db, huntId, 'Free', start);
@@ -510,12 +539,17 @@ test('a finished team is never paused', () => {
   const { db, huntId, start, finish } = setup({ cooldown: 30 });
   const team = game.registerTeam(db, huntId, 'Champions', start);
   for (const step of stepsOf(db, huntId, team)) game.scanCard(db, real(db, step.code_id), team);
-  game.updateCode(db, finish, { cards: 2 });
-  assert.equal(game.scanCard(db, real(db, finish), team).type, 'finished');
-  const [fake] = fakes(db, finish);
+  game.updateCode(db, finish, { cards: 3 });
+  const finishedOn = real(db, finish);
+  assert.equal(game.scanCard(db, finishedOn, team).type, 'finished');
+  const fake = fakes(db, finish).find((k) => k.id !== finishedOn.id);
   assert.equal(game.scanCard(db, fake, team).type, 'decoy');
   assert.equal(game.cooldownLeft(db, team.id), 0);
   assert.equal(game.scanCard(db, fake, team).type, 'decoy');
+  const onPath = new Set(stepsOf(db, huntId, team).map((s) => s.code_id));
+  const offPath = game.getBundle(db, huntId).codes.find((c) => c.kind === 'checkpoint' && !onPath.has(c.id)).id;
+  assert.equal(game.scanCard(db, real(db, offPath), team).type, 'off-path');
+  assert.equal(game.cooldownLeft(db, team.id), 0);
 });
 
 test('a phone with no team cannot tell a decoy card from the real one, or move the real one', () => {
@@ -532,7 +566,7 @@ test('a phone with no team cannot tell a decoy card from the real one, or move t
   assert.deepEqual(game.scanCard(db, decoy, null), { type: 'no-team' });
 });
 
-test('the pause after a decoy must be 0 to 600 whole seconds', () => {
+test('the pause after a wrong scan must be 0 to 600 whole seconds', () => {
   const { db, huntId } = setup();
   // '', null, true and [5] would read as 0, 0, 1 and 5 if they were just passed to Number().
   for (const bad of [-1, 601, 2.5, 'soon', '', '  ', null, true, [5]]) {

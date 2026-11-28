@@ -300,6 +300,26 @@ test('a decoy scan pauses the team: reloading the decoy page does not count it a
   assert.doesNotMatch(await (await app.request(`/play/${huntId}`, { cookie: phone })).text(), /data-left="/);
 });
 
+test('scanning the finish too early looks like any wrong stop, pauses the team, and its clue screen counts down', async (t) => {
+  const app = await start();
+  t.after(app.close);
+  const { huntId, startToken } = liveHunt(app.db);
+  const phone = cookieOf(await app.request(`/q/${startToken}/join`, { form: { name: 'Hasty' } }));
+  const finish = game.getBundle(app.db, huntId).codes.find((c) => c.kind === 'finish');
+  const finishCard = game.getCard(app.db, game.realCardId(app.db, finish));
+
+  const early = await app.request(`/q/${finishCard.token}`, { cookie: phone });
+  assert.equal(early.headers.get('location'), `/play/${huntId}?s=nope`);
+  const page = await (await app.request(early.headers.get('location'), { cookie: phone })).text();
+  assert.match(page, /Not your next stop/);
+  assert.doesNotMatch(page, /final destination, but/);
+  // An old link to the removed message shows nothing special.
+  assert.doesNotMatch(await (await app.request(`/play/${huntId}?s=early&n=0&t=2`, { cookie: phone })).text(), /Not yet/);
+  assert.match(page, /This scan paused your team for 30 seconds/);
+  assert.match(page, /can scan again in <b data-left="(30|29)">/);
+  assert.equal((await app.request(`/q/${finishCard.token}`, { cookie: phone })).headers.get('location'), `/play/${huntId}/paused?card=${finishCard.token}`);
+});
+
 test('the decoy page shows a standalone decoy its own message, only from the same hunt', async (t) => {
   const app = await start();
   t.after(app.close);

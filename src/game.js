@@ -86,7 +86,7 @@ export function updateHunt(db, id, changes) {
   }
   if (next.shuffle_min > next.shuffle_max) throw new UserError('The shortest shuffle time cannot be longer than the longest.');
   if (changes.decoy_cooldown !== undefined) {
-    next.decoy_cooldown = wholeNumber(changes.decoy_cooldown, 0, MAX_COOLDOWN, `The pause after a decoy must be between 0 and ${MAX_COOLDOWN} seconds.`);
+    next.decoy_cooldown = wholeNumber(changes.decoy_cooldown, 0, MAX_COOLDOWN, `The pause after a wrong scan must be between 0 and ${MAX_COOLDOWN} seconds.`);
   }
 
   if (changes.milestones !== undefined) {
@@ -743,10 +743,11 @@ export function teamView(db, team) {
 }
 
 /**
- * Whole seconds until the team can scan again after hitting a decoy (0 when
- * it can scan now). The pause is per team, so a linked second phone waits too.
- * It runs from the team's last decoy for the hunt's current decoy_cooldown, so
- * turning the pause off or shortening it frees teams that are paused already.
+ * Whole seconds until the team can scan again after a wrong scan (0 when it
+ * can scan now). The pause is per team, so a linked second phone waits too.
+ * It runs from the team's last wrong scan (teams.decoy_at) for the hunt's
+ * current decoy_cooldown, so turning the pause off or shortening it frees
+ * teams that are paused already.
  */
 export function cooldownLeft(db, teamId, now = Date.now()) {
   const row = db.prepare('SELECT t.decoy_at, h.decoy_cooldown FROM teams t JOIN hunts h ON h.id = t.hunt_id WHERE t.id = ?').get(teamId);
@@ -771,12 +772,13 @@ export function scannedDecoy(db, teamId, cardId) {
  *   off-path  - not this team's next stop (other path, or too far ahead)
  *   early     - finish QR before all milestones were found
  *   finished  - finish QR after all milestones (first time: justFinished)
- *   cooldown  - the team hit a decoy less than decoy_cooldown seconds ago;
- *               nothing was scanned ({ seconds } left)
+ *   cooldown  - the team made a wrong scan less than decoy_cooldown seconds
+ *               ago; nothing was scanned ({ seconds } left)
  * A team scanning the real card of a multi-card location moves the real QR to
  * another card, so the next team cannot just copy which card was scanned.
- * A decoy scan pauses the team (all of its phones) for decoy_cooldown
- * seconds, so it cannot find the real card by trying every card in turn.
+ * A wrong scan (decoy, off-path or early) pauses the team (all of its phones)
+ * for decoy_cooldown seconds, so it cannot find the real card by trying every
+ * card in turn, or its next stop by scanning every location it passes.
  */
 export function scanCard(db, card, team, now = Date.now()) {
   const code = getCode(db, card.code_id);
@@ -785,6 +787,8 @@ export function scanCard(db, card, team, now = Date.now()) {
     db.prepare('INSERT INTO scans (hunt_id, team_id, code_id, card_id, result, position) VALUES (?, ?, ?, ?, ?, ?)')
       .run(hunt.id, team?.id ?? null, code.id, card.id, result, position);
   const touch = () => team && db.prepare("UPDATE teams SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?").run(team.id);
+  // Starts the pause after a wrong scan. Only for a team still searching.
+  const pause = () => db.prepare('UPDATE teams SET decoy_at = ? WHERE id = ?').run(new Date(now).toISOString(), team.id);
 
   if (code.kind === 'start') return { type: team ? 'resume' : 'join' };
 
@@ -797,18 +801,27 @@ export function scanCard(db, card, team, now = Date.now()) {
   }
 
   if (realCardId(db, code, now) !== card.id) {
+    // The card that earned the team a milestone or the finish stays found for
+    // it after the real QR moves on, so a teammate scanning it again is not
+    // told it is a decoy, or paused.
+    const again = team && earnedAgain(db, team, code, card);
+    if (again) {
+      log('repeat');
+      touch();
+      return again;
+    }
     log('decoy');
     touch();
     // A phone with no team sees the same page for every card that is not real,
     // standalone decoys included, so a phone kept off the team cannot rule
     // cards out without being paused.
     if (!team) return { type: 'no-team' };
-    if (searching) db.prepare('UPDATE teams SET decoy_at = ? WHERE id = ?').run(new Date(now).toISOString(), team.id);
+    if (searching) pause();
     return { type: 'decoy', message: code.kind === 'decoy' ? code.message : hunt.decoy_message };
   }
 
   return tx(db, () => {
-    const result = scanRealCard(db, hunt, code, team, log);
+    const result = scanRealCard(db, hunt, code, team, log, pause);
     touch();
     // Only a team's scan moves the real card. A phone with no team sees the same
     // page at every card, and if its scan moved the real card, the card it just
@@ -818,7 +831,22 @@ export function scanCard(db, card, team, now = Date.now()) {
   });
 }
 
-function scanRealCard(db, hunt, code, team, log) {
+// What the team sees when it scans again the card that earned it a milestone
+// it still has, or the finish it reached; null for any other card.
+function earnedAgain(db, team, code, card) {
+  const fresh = db.prepare('SELECT * FROM teams WHERE id = ?').get(team.id);
+  const earned = db.prepare("SELECT result FROM scans WHERE team_id = ? AND card_id = ? AND result IN ('advance', 'finish') LIMIT 1").get(team.id, card.id);
+  if (!earned) return null;
+  if (earned.result === 'finish') return fresh.finished_at ? { type: 'finished' } : null;
+  const step = fresh.path_id ? pathSteps(db, fresh.path_id).find((s) => s.code_id === code.id) : null;
+  return step && step.position <= fresh.progress ? { type: 'again', position: step.position, total: getHunt(db, team.hunt_id).milestones } : null;
+}
+
+// `pause` starts the team's pause after a scan it was not meant to make: a stop
+// that is not on its path, one further ahead than its next, or the finish
+// before every milestone. Already-found milestones and finished teams are
+// not paused.
+function scanRealCard(db, hunt, code, team, log, pause) {
   if (!team) {
     log('no-team');
     return { type: 'no-team' };
@@ -836,12 +864,14 @@ function scanRealCard(db, hunt, code, team, log) {
       return { type: 'finished', justFinished: true };
     }
     log('early');
+    pause();
     return { type: 'early', progress: fresh.progress, total: hunt.milestones };
   }
 
   const step = fresh.path_id ? pathSteps(db, fresh.path_id).find((s) => s.code_id === code.id) : null;
   if (!step) {
     log('wrong');
+    if (!fresh.finished_at) pause();
     return { type: 'off-path' };
   }
   if (step.position <= fresh.progress) {
@@ -854,6 +884,7 @@ function scanRealCard(db, hunt, code, team, log) {
     return { type: 'found', position: step.position, total: hunt.milestones };
   }
   log('ahead');
+  if (!fresh.finished_at) pause();
   return { type: 'off-path' };
 }
 
@@ -1010,7 +1041,7 @@ export function updateTeam(db, teamId, { name, path_id, progress, expect } = {})
       next.progress_at = reachedAt ?? new Date().toISOString();
     }
 
-    // An organiser who moves or corrects a team also lifts any pause from a decoy.
+    // An organiser who moves or corrects a team also lifts any pause from a wrong scan.
     if (moving || correcting) next.decoy_at = null;
     db.prepare('UPDATE teams SET name = ?, path_id = ?, progress = ?, progress_at = ?, finished_at = ?, decoy_at = ? WHERE id = ?')
       .run(next.name, next.path_id, next.progress, next.progress_at, next.finished_at, next.decoy_at, teamId);
