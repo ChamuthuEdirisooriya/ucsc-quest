@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS hunts (
   decoys_per_location INTEGER NOT NULL DEFAULT 4,
   shuffle_min         INTEGER NOT NULL DEFAULT 5,
   shuffle_max         INTEGER NOT NULL DEFAULT 10,
+  -- After a team scans a decoy, none of its phones can scan for this many
+  -- seconds (0 = off), so it cannot try every card at a spot in seconds.
+  decoy_cooldown      INTEGER NOT NULL DEFAULT 30,
   created_at     TEXT NOT NULL DEFAULT ${NOW}
 );
 
@@ -86,6 +89,9 @@ CREATE TABLE IF NOT EXISTS teams (
   progress_at  TEXT NOT NULL DEFAULT ${NOW},
   last_seen_at TEXT NOT NULL DEFAULT ${NOW},
   finished_at  TEXT,
+  -- When the team last scanned a decoy while searching. It is paused for the
+  -- hunt's current decoy_cooldown from then, so changing the setting applies at once.
+  decoy_at     TEXT,
   UNIQUE (hunt_id, join_code)
 );
 
@@ -141,6 +147,8 @@ function migrate(db) {
       UPDATE teams SET progress_at = COALESCE(
         (SELECT MAX(s.at) FROM scans s WHERE s.team_id = teams.id AND s.result = 'advance'), started_at);`);
   }
+  if (!hasColumn(db, 'hunts', 'decoy_cooldown')) db.exec('ALTER TABLE hunts ADD COLUMN decoy_cooldown INTEGER NOT NULL DEFAULT 30');
+  if (!hasColumn(db, 'teams', 'decoy_at')) db.exec('ALTER TABLE teams ADD COLUMN decoy_at TEXT');
 }
 
 export function tx(db, fn) {

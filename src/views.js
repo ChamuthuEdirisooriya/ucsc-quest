@@ -45,6 +45,19 @@ ${body}
     for (const e of entries) if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
   }, { rootMargin: '0px 0px -10% 0px' });
   document.querySelectorAll('.reveal').forEach((el) => (io ? io.observe(el) : el.classList.add('in')));
+  // Pause countdowns count down from the seconds the server gave, so a phone
+  // clock that is off does not matter. At zero the box gets .over.
+  document.querySelectorAll('[data-left]').forEach((el) => {
+    const end = Date.now() + Number(el.dataset.left) * 1000;
+    const box = el.closest('[data-pause]') || el;
+    const tick = () => {
+      const s = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+      el.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+      if (s === 0) { box.classList.add('over'); clearInterval(timer); }
+    };
+    const timer = setInterval(tick, 250);
+    tick();
+  });
 </script>
 </body>
 </html>`;
@@ -114,6 +127,22 @@ function trace(progress, total, finished) {
   return `<svg class="trace" viewBox="0 0 ${W} ${H}" role="img" aria-label="${progress} of ${total} milestones found${finished ? ', finished' : ''}">${svg}</svg>`;
 }
 
+/* ---------------------------------------------------------------- decoy pause */
+
+const clockText = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+/**
+ * "You can scan again in 0:27", counting down in the page. `after` is shown
+ * in its place once the pause is over (without script, both are shown).
+ */
+function pauseBox(seconds, after = 'Your team can scan again.') {
+  return `
+      <div class="pause" data-pause>
+        <p class="during" role="timer">Your team can scan again in <b data-left="${Number(seconds)}">${clockText(seconds)}</b></p>
+        <div class="after">${after}</div>
+      </div>`;
+}
+
 /* ---------------------------------------------------------------- team screen */
 
 const FLASH = {
@@ -126,7 +155,7 @@ const FLASH = {
 };
 
 export function teamPage(view, query = {}) {
-  const { hunt, team, total, progress, clue, finished, rank } = view;
+  const { hunt, team, total, progress, clue, finished, rank, cooldown = 0 } = view;
 
   if (finished) {
     const body = `
@@ -172,6 +201,7 @@ export function teamPage(view, query = {}) {
           <p class="seeking">${esc(seeking)}</p>
           <blockquote class="clue">${esc(clue) || 'Your clue is still being written. Find an organiser.'}</blockquote>
         </div>
+        ${cooldown && hunt.status !== 'ended' ? pauseBox(cooldown, '<p>Your team can scan again.</p>') : ''}
         ${hunt.status === 'ended' ? '<p class="lead">The hunt has ended. Thanks for playing.</p>' : ''}
       </div>
     </main>
@@ -289,18 +319,39 @@ export function noTeamPage(hunt, opts = {}) {
   return layout({ title: hunt.name, top: 'paper', body });
 }
 
-export function decoyPage(hunt, message, team) {
+export function decoyPage(hunt, message, team, { seconds = 0 } = {}) {
   const body = `
   <main class="field f-yellow state">
     <div class="inner">${bar(team ? `<span>${esc(team.name)}</span>` : '')}</div>
     <div class="inner body rise">
       <h1 class="huge">Not this one</h1>
       <p class="lead">${esc(message) || 'Keep looking.'}</p>
+      ${seconds ? pauseBox(seconds, '<p>Your team can scan again.</p>') : ''}
       ${team ? `<p><a class="button" href="/play/${hunt.id}">Back to your clue</a></p>` : ''}
     </div>
   </main>
   ${close(hunt)}`;
   return layout({ title: hunt.name, top: 'yellow', body });
+}
+
+/**
+ * A scan while the team is paused after a decoy: nothing was checked. `card`
+ * (when known) is offered again once the pause is over.
+ */
+export function cooldownPage(hunt, team, seconds, card = null) {
+  const after = card ? `<p><a class="button" href="/q/${esc(card.token)}">Check this card now</a></p>` : '<p>Your team can scan again.</p>';
+  const body = `
+  <main class="field f-yellow state">
+    <div class="inner">${bar(`<span>${esc(team.name)}</span>`)}</div>
+    <div class="inner body rise">
+      <h1 class="huge">Hold on</h1>
+      <p class="lead">${seconds ? 'Your team hit a decoy, so scanning is paused for a moment. This card was not checked.' : 'The pause is over, but this card was not checked yet.'}</p>
+      ${seconds ? pauseBox(seconds, after) : after}
+      <p><a href="/play/${hunt.id}">Back to your clue</a></p>
+    </div>
+  </main>
+  ${close(hunt)}`;
+  return layout({ title: `Hold on · ${hunt.name}`, top: 'yellow', body });
 }
 
 /** A phone already on one team entered another team's code: switch only if they confirm. */

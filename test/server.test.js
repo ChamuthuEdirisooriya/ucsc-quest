@@ -207,3 +207,86 @@ test('the print sheet prints nothing when every kind is unticked', async (t) => 
   assert.equal(await cards('?ids='), 0);
   assert.ok((await cards('')) > 0);
 });
+
+test('a decoy scan pauses the team: reloading the decoy page does not count it again, and scans wait', async (t) => {
+  const app = await start();
+  t.after(app.close);
+  const { huntId, startToken, firstStop } = liveHunt(app.db);
+  const phone = cookieOf(await app.request(`/q/${startToken}/join`, { form: { name: 'Guessers' } }));
+  const realId = game.realCardId(app.db, game.getCode(app.db, firstStop));
+  const fake = app.db.prepare('SELECT * FROM cards WHERE code_id = ? AND id != ?').get(firstStop, realId);
+  const realCard = game.getCard(app.db, realId);
+  const decoys = () => app.db.prepare("SELECT COUNT(*) AS n FROM scans WHERE result = 'decoy'").get().n;
+
+  const scan = await app.request(`/q/${fake.token}`, { cookie: phone });
+  assert.equal(scan.status, 303);
+  assert.equal(scan.headers.get('location'), `/play/${huntId}/decoy`);
+  for (let i = 0; i < 2; i++) {
+    const page = await (await app.request(`/play/${huntId}/decoy`, { cookie: phone })).text();
+    assert.match(page, /Not this one/);
+    assert.match(page, /can scan again in <b data-left="(30|29)">/);
+  }
+  assert.equal(decoys(), 1);
+
+  // A scan while paused lands on a page that does not scan, so reloading it later checks nothing.
+  const held = await app.request(`/q/${realCard.token}`, { cookie: phone });
+  assert.equal(held.status, 303);
+  const pausedUrl = `/play/${huntId}/paused?card=${realCard.token}`;
+  assert.equal(held.headers.get('location'), pausedUrl);
+  const heldPage = await (await app.request(pausedUrl, { cookie: phone })).text();
+  assert.match(heldPage, /Hold on/);
+  assert.match(heldPage, /data-left="/);
+  assert.match(heldPage, new RegExp(`href="/q/${realCard.token}"`));
+  assert.match(await (await app.request(`/play/${huntId}`, { cookie: phone })).text(), /data-left="/);
+
+  app.db.prepare('UPDATE teams SET decoy_at = ?').run(new Date(Date.now() - 31_000).toISOString());
+  const scans = app.db.prepare('SELECT COUNT(*) AS n FROM scans').get().n;
+  const over = await (await app.request(pausedUrl, { cookie: phone })).text();
+  assert.match(over, /The pause is over/);
+  assert.doesNotMatch(over, /data-left="/);
+  assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM scans').get().n, scans);
+  // A card from another hunt is never offered.
+  const otherHunt = game.createHunt(app.db, { name: 'Other', milestones: 1 });
+  const foreign = game.getBundle(app.db, otherHunt).codes.find((c) => c.kind === 'start').cards[0];
+  assert.doesNotMatch(await (await app.request(`/play/${huntId}/paused?card=${foreign.token}`, { cookie: phone })).text(), new RegExp(foreign.token));
+
+  const found = await app.request(`/q/${realCard.token}`, { cookie: phone });
+  assert.equal(found.headers.get('location'), `/play/${huntId}?s=found&n=1`);
+  assert.doesNotMatch(await (await app.request(`/play/${huntId}`, { cookie: phone })).text(), /data-left="/);
+});
+
+test('the decoy page shows a standalone decoy its own message, only from the same hunt', async (t) => {
+  const app = await start();
+  t.after(app.close);
+  const { huntId, startToken } = liveHunt(app.db);
+  const [decoyId] = game.createCodes(app.db, huntId, 'decoy', [{ label: 'Bench', message: 'Gotcha!' }]);
+  const otherHunt = game.createHunt(app.db, { name: 'Other', milestones: 1 });
+  const [foreignId] = game.createCodes(app.db, otherHunt, 'decoy', [{ label: 'Elsewhere', message: 'Not yours' }]);
+  const phone = cookieOf(await app.request(`/q/${startToken}/join`, { form: { name: 'Readers' } }));
+  const token = app.db.prepare('SELECT token FROM cards WHERE code_id = ?').get(decoyId).token;
+  // The token is printed under the QR, so knowing it is not enough: the team must have scanned the card.
+  assert.doesNotMatch(await (await app.request(`/play/${huntId}/decoy?card=${token}`, { cookie: phone })).text(), /Gotcha!/);
+
+  const scan = await app.request(`/q/${token}`, { cookie: phone });
+  assert.equal(scan.headers.get('location'), `/play/${huntId}/decoy?card=${token}`);
+  assert.match(await (await app.request(scan.headers.get('location'), { cookie: phone })).text(), /Gotcha!/);
+  // A decoy's message cannot be read without its card's token: not by id, not from another hunt.
+  const byId = await (await app.request(`/play/${huntId}/decoy?c=${decoyId}`, { cookie: phone })).text();
+  assert.doesNotMatch(byId, /Gotcha!/);
+  const foreignToken = app.db.prepare('SELECT token FROM cards WHERE code_id = ?').get(foreignId).token;
+  const foreign = await (await app.request(`/play/${huntId}/decoy?card=${foreignToken}`, { cookie: phone })).text();
+  assert.doesNotMatch(foreign, /Not yours/);
+  assert.match(foreign, /real code is hiding/);
+  assert.equal((await app.request(`/play/${huntId}/decoy?card=%5B%5D`, { cookie: phone })).status, 200);
+});
+
+test('a phone with no team sees the same page for a decoy card and the real one', async (t) => {
+  const app = await start();
+  t.after(app.close);
+  const { firstStop } = liveHunt(app.db);
+  for (const card of app.db.prepare('SELECT * FROM cards WHERE code_id = ?').all(firstStop)) {
+    const page = await (await app.request(`/q/${card.token}`)).text();
+    assert.match(page, /Find the start/);
+    assert.doesNotMatch(page, /Not this one/);
+  }
+});

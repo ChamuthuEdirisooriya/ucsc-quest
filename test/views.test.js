@@ -48,3 +48,20 @@ test('the team switch page names both teams safely', () => {
   assert.match(html, /Switch to New &amp; Co/);
   assert.match(html, /name="confirm" value="1"/);
 });
+
+test('the paused page renders its countdown markup and offers the same card again', () => {
+  const hunt = { id: 1, name: 'UCSC Quest' };
+  const html = views.cooldownPage(hunt, { name: '<Guessers>' }, 75, { token: 'abc"def' });
+  assert.match(html, /&lt;Guessers&gt;/);
+  assert.match(html, /data-left="75">1:15</);
+  assert.match(html, /href="\/q\/abc&quot;def"/);
+  const done = views.cooldownPage(hunt, { name: 'G' }, 0, null);
+  assert.match(done, /The pause is over/);
+  assert.doesNotMatch(done, /data-left="|href="\/q\//);
+});
+
+test('the clue screen shows the pause only while it lasts', () => {
+  assert.match(views.teamPage(view({ cooldown: 9 }), {}), /data-left="9">0:09</);
+  assert.doesNotMatch(views.teamPage(view({ cooldown: 0 }), {}), /data-left="/);
+  assert.doesNotMatch(views.teamPage(view({ cooldown: 9, hunt: { ...view().hunt, status: 'ended' } }), {}), /data-left="/);
+});

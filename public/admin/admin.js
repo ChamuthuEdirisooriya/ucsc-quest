@@ -143,7 +143,8 @@ function draftable(key, fields) {
   const read = () => Object.fromEntries(Object.entries(fields).map(([k, el]) => [k, el.value]));
   const stored = JSON.stringify(read());
   const draft = drafts.get(key);
-  if (draft) for (const [k, el] of Object.entries(fields)) el.value = draft[k];
+  // Only fields the draft has: a draft kept from before a field was added leaves that field as saved.
+  if (draft) for (const [k, el] of Object.entries(fields)) if (Object.hasOwn(draft, k)) el.value = draft[k];
   view.drafts.add(key);
   const update = () => (JSON.stringify(read()) === stored ? drafts.delete(key) : drafts.set(key, read()));
   for (const el of Object.values(fields)) el.addEventListener('input', update);
@@ -833,7 +834,7 @@ async function codesTab(data, root) {
         if (await attempt(() => api('POST', `/hunts/${hunt.id}/shuffle`), 'Every real QR moved')) refreshReal();
       } }, 'Shuffle all now')),
     h('p', { class: 'muted', style: { marginTop: '-6px' } },
-      `At each spot with several cards, only one card is real. Every ${hunt.shuffle_min}–${hunt.shuffle_max} minutes it moves to a random card that no team still searching there has checked yet. If every other card has been checked, it stays where it is. Scanning the real card moves it straight away. The other cards show the decoy message. Change this on the Settings tab.`),
+      `At each spot with several cards, only one card is real. Every ${hunt.shuffle_min}–${hunt.shuffle_max} minutes it moves to a random card that no team still searching there has checked yet. If every other card has been checked, it stays where it is. Scanning the real card moves it straight away. The other cards show the decoy message${hunt.decoy_cooldown ? `, and pause the team for ${hunt.decoy_cooldown} seconds` : ''}. Change this on the Settings tab.`),
 
     h('div', { class: 'section-title' }, h('h2', {}, 'Start & finish'), h('span', { class: 'hint' }, 'Shared by all teams')),
     h('div', { class: 'code-list' }, [...byKind('start'), ...byKind('finish')].map(codeRow)),
@@ -872,9 +873,10 @@ async function settingsTab(data, root) {
   const decoysPer = h('input', { type: 'number', min: 0, max: 11, value: hunt.decoys_per_location, style: { width: '80px' } });
   const shuffleMin = h('input', { type: 'number', min: 1, max: 240, value: hunt.shuffle_min, style: { width: '80px' } });
   const shuffleMax = h('input', { type: 'number', min: 1, max: 240, value: hunt.shuffle_max, style: { width: '80px' } });
+  const cooldown = h('input', { type: 'number', min: 0, max: 600, value: hunt.decoy_cooldown, style: { width: '80px' } });
   // Each panel saves on its own, so each keeps its own draft.
   const detailsDraft = draftable(`hunt:${hunt.id}:details`, { name, milestones, welcome, finish });
-  const decoyDraft = draftable(`hunt:${hunt.id}:decoys`, { decoyMessage, decoysPer, shuffleMin, shuffleMax });
+  const decoyDraft = draftable(`hunt:${hunt.id}:decoys`, { decoyMessage, decoysPer, shuffleMin, shuffleMax, cooldown });
   const urlDraft = draftable('base-url', { baseUrl });
 
   fill(root, 
@@ -906,13 +908,17 @@ async function settingsTab(data, root) {
           h('label', { class: 'field', style: { margin: 0 } }, h('span', {}, 'Decoys per new checkpoint'), decoysPer),
           h('label', { class: 'field', style: { margin: 0 } }, h('span', {}, 'Shuffle after at least (min)'), shuffleMin),
           h('label', { class: 'field', style: { margin: 0 } }, h('span', {}, '…and at most (min)'), shuffleMax)),
-        h('p', { class: 'muted', style: { marginTop: 0 } }, 'The real QR moves to a random other card at a random time in this range. It also moves straight after anyone scans it, so the next team cannot just copy which card was scanned.'),
+        h('p', { class: 'muted', style: { marginTop: 0 } }, 'The real QR moves to a random other card at a random time in this range. It also moves straight after a team scans it, so the next team cannot just copy which card was scanned.'),
+        h('label', { class: 'field' }, h('span', {}, 'Pause after a decoy (seconds)'), cooldown,
+          h('small', {}, 'After a team scans a decoy, none of its phones can scan anything for this long, so it cannot find the real card by trying every card in a few seconds. 0 turns the pause off.')),
         h('button', { class: 'btn primary', onclick: async () => {
           const ok = await attempt(() => api('PUT', `/hunts/${hunt.id}`, {
             decoy_message: decoyMessage.value,
-            decoys_per_location: Number(decoysPer.value),
+            // Sent as typed, so an empty box is refused rather than saved as 0.
+            decoys_per_location: decoysPer.value,
             shuffle_min: Number(shuffleMin.value),
             shuffle_max: Number(shuffleMax.value),
+            decoy_cooldown: cooldown.value,
           }), 'Decoy settings saved');
           if (ok) {
             decoyDraft.clear();

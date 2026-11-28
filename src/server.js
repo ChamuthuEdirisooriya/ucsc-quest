@@ -130,7 +130,8 @@ export function createApp({ db, adminPassword, trustProxy = false }) {
   app.get('/q/:token', (req, res) => {
     const card = game.getCardByToken(db, req.params.token);
     if (!card) return res.status(404).send(views.messagePage('Unknown QR code', 'This QR code is not part of any hunt.'));
-    const hunt = game.getHunt(db, game.getCode(db, card.code_id).hunt_id);
+    const code = game.getCode(db, card.code_id);
+    const hunt = game.getHunt(db, code.hunt_id);
     if (!playable(req, res, hunt)) return;
     const team = teamFor(req, hunt.id);
 
@@ -146,7 +147,10 @@ export function createApp({ db, adminPassword, trustProxy = false }) {
     switch (result.type) {
       case 'join': return res.send(views.joinPage(hunt, card));
       case 'resume': return res.redirect(303, `/play/${hunt.id}`);
-      case 'decoy': return res.send(views.decoyPage(hunt, result.message, team));
+      // Both move on to pages that do not scan, so reloading them (or the
+      // browser restoring the tab later) cannot scan the card again.
+      case 'decoy': return res.redirect(303, `/play/${hunt.id}/decoy${code.kind === 'decoy' ? `?card=${encodeURIComponent(card.token)}` : ''}`);
+      case 'cooldown': return res.redirect(303, `/play/${hunt.id}/paused?card=${encodeURIComponent(card.token)}`);
       case 'no-team': return res.send(views.noTeamPage(hunt));
       case 'found': return res.redirect(303, `/play/${hunt.id}?s=found&n=${result.position}`);
       case 'again': return res.redirect(303, `/play/${hunt.id}?s=again&n=${result.position}`);
@@ -198,6 +202,40 @@ export function createApp({ db, adminPassword, trustProxy = false }) {
     if (!team) return res.send(views.noTeamPage(hunt));
     res.set('Cache-Control', 'no-store');
     res.send(views.teamPage(game.teamView(db, team), req.query));
+  });
+
+  // Where a team lands after scanning a decoy. `card` is a standalone decoy's
+  // token; its own message is shown only if this team really scanned that card.
+  // The token is printed under every QR, so knowing it proves nothing, and a
+  // paused team must not be able to tell a standalone decoy apart by its message.
+  app.get('/play/:huntId/decoy', (req, res) => {
+    const hunt = game.getHunt(db, req.params.huntId);
+    if (!hunt) return res.status(404).send(views.messagePage('Unknown hunt', 'This hunt does not exist.'));
+    if (!playable(req, res, hunt)) return;
+    const team = teamFor(req, hunt.id);
+    if (!team) return res.send(views.noTeamPage(hunt));
+    const card = typeof req.query.card === 'string' ? game.getCardByToken(db, req.query.card) : null;
+    const decoy = card && game.getCode(db, card.code_id);
+    const scanned = decoy?.kind === 'decoy' && decoy.hunt_id === hunt.id && game.scannedDecoy(db, team.id, card.id);
+    const message = scanned ? decoy.message : hunt.decoy_message;
+    const seconds = hunt.status === 'ended' || team.finished_at ? 0 : game.cooldownLeft(db, team.id);
+    res.set('Cache-Control', 'no-store');
+    res.send(views.decoyPage(hunt, message, team, { seconds }));
+  });
+
+  // Where a paused team lands when it scans a card: nothing was checked. `card`
+  // is that card's token, so the page can offer to check it once the pause ends.
+  app.get('/play/:huntId/paused', (req, res) => {
+    const hunt = game.getHunt(db, req.params.huntId);
+    if (!hunt) return res.status(404).send(views.messagePage('Unknown hunt', 'This hunt does not exist.'));
+    if (!playable(req, res, hunt)) return;
+    const team = teamFor(req, hunt.id);
+    if (!team) return res.send(views.noTeamPage(hunt));
+    if (hunt.status === 'ended' || team.finished_at) return res.redirect(303, `/play/${hunt.id}`);
+    const found = typeof req.query.card === 'string' ? game.getCardByToken(db, req.query.card) : null;
+    const card = found && game.getCode(db, found.code_id).hunt_id === hunt.id ? found : null;
+    res.set('Cache-Control', 'no-store');
+    res.send(views.cooldownPage(hunt, team, game.cooldownLeft(db, team.id), card));
   });
 
   /* ------------------------------------------------ admin auth */

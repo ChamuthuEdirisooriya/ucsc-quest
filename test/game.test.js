@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { openDb } from '../src/db.js';
 import * as game from '../src/game.js';
 
-function setup({ milestones = 3, checkpoints = 5, paths = 3 } = {}) {
+// The pause after a decoy is off unless a test turns it on: most tests scan several decoys in a row.
+function setup({ milestones = 3, checkpoints = 5, paths = 3, cooldown = 0 } = {}) {
   const db = openDb(':memory:');
   const huntId = game.createHunt(db, { name: 'Test hunt', milestones });
   game.createCodes(db, huntId, 'checkpoint', Array.from({ length: checkpoints }, (_, i) => ({ label: `Spot ${i + 1}` })));
@@ -16,7 +17,7 @@ function setup({ milestones = 3, checkpoints = 5, paths = 3 } = {}) {
       steps: p.steps.map((s) => ({ code_id: s.code_id, clue: `${p.name} clue ${s.position}` })),
     });
   }
-  game.updateHunt(db, huntId, { status: 'live' });
+  game.updateHunt(db, huntId, { status: 'live', decoy_cooldown: cooldown });
   const codes = game.getBundle(db, huntId).codes;
   const byKind = (k) => codes.filter((c) => c.kind === k);
   return { db, huntId, start: byKind('start')[0].cards[0], finish: byKind('finish')[0].id, decoy: byKind('decoy')[0].cards[0] };
@@ -105,7 +106,7 @@ test('standalone decoys show their message and never change progress', () => {
   const { db, huntId, start, decoy } = setup();
   const team = game.registerTeam(db, huntId, 'Fooled', start);
   assert.deepEqual(game.scanCard(db, decoy, team), { type: 'decoy', message: 'Nice try!' });
-  assert.deepEqual(game.scanCard(db, decoy, null), { type: 'decoy', message: 'Nice try!' });
+  assert.deepEqual(game.scanCard(db, decoy, null), { type: 'no-team' }); // the message is only for teams
   assert.equal(game.getTeamByToken(db, huntId, team.token).progress, 0);
 });
 
@@ -262,7 +263,7 @@ test('removing the real card moves it to a card no team has checked', () => {
   const slot = (n) => db.prepare('SELECT * FROM cards WHERE code_id = ? AND slot = ?').get(spot, n);
   db.prepare('UPDATE codes SET real_card_id = ? WHERE id = ?').run(slot(3).id, spot);
   assert.equal(game.scanCard(db, slot(1), team).type, 'decoy');
-  assert.equal(game.scanCard(db, slot(2), null).type, 'decoy'); // a phone with no team does not count
+  assert.equal(game.scanCard(db, slot(2), null).type, 'no-team'); // a phone with no team does not count
 
   game.updateCode(db, spot, { cards: 2 });
   assert.equal(real(db, spot).id, slot(2).id);
@@ -419,4 +420,127 @@ test('bad input is rejected with a clear message', () => {
   const team = game.registerTeam(db, huntId, 'Short', start);
   assert.throws(() => game.updateTeam(db, team.id, { name: 'x'.repeat(41) }), /40 characters/);
   assert.throws(() => game.registerTeam(db, huntId, 'y'.repeat(41), start), /40 characters/);
+});
+
+const scanCount = (db) => db.prepare('SELECT COUNT(*) AS n FROM scans').get().n;
+
+test('new hunts pause a team for 30 seconds after a decoy', () => {
+  const db = openDb(':memory:');
+  assert.equal(game.getHunt(db, game.createHunt(db, { name: 'Fresh', milestones: 2 })).decoy_cooldown, 30);
+});
+
+test('a decoy pauses the team; scans while paused change nothing; then scans count again', () => {
+  const { db, huntId, start } = setup({ cooldown: 30 });
+  const team = game.registerTeam(db, huntId, 'Guessers', start);
+  const spot = stepsOf(db, huntId, team)[0].code_id;
+  const [fake, other] = fakes(db, spot);
+  const t0 = Date.now();
+
+  assert.equal(game.scanCard(db, fake, team, t0).type, 'decoy');
+  assert.equal(game.cooldownLeft(db, team.id, t0), 30);
+  assert.equal(game.teamView(db, game.getTeamByToken(db, huntId, team.token)).cooldown > 0, true);
+
+  // Any card, real or not, is refused until the pause is over: not logged, nothing moves.
+  const realCard = real(db, spot);
+  const before = scanCount(db);
+  assert.deepEqual(game.scanCard(db, realCard, team, t0 + 10_000), { type: 'cooldown', seconds: 20 });
+  assert.deepEqual(game.scanCard(db, other, team, t0 + 29_001), { type: 'cooldown', seconds: 1 });
+  assert.equal(scanCount(db), before);
+  assert.equal(real(db, spot).id, realCard.id);
+  assert.equal(game.getTeamByToken(db, huntId, team.token).progress, 0);
+
+  // The start QR still opens the team's clue while paused.
+  assert.equal(game.scanCard(db, start, team, t0 + 10_000).type, 'resume');
+
+  assert.equal(game.cooldownLeft(db, team.id, t0 + 30_000), 0);
+  assert.equal(game.scanCard(db, realCard, team, t0 + 30_000).type, 'found');
+});
+
+test('the pause holds only the team that hit the decoy, and can be turned off', () => {
+  const { db, huntId, start, decoy } = setup({ cooldown: 45 });
+  const paused = game.registerTeam(db, huntId, 'Paused', start);
+  const free = game.registerTeam(db, huntId, 'Free', start);
+  const t0 = Date.now();
+
+  assert.equal(game.scanCard(db, decoy, paused, t0).type, 'decoy'); // standalone decoys pause too
+  assert.equal(game.cooldownLeft(db, paused.id, t0), 45);
+  assert.equal(game.cooldownLeft(db, free.id, t0), 0);
+  const freeStop = stepsOf(db, huntId, free)[0].code_id;
+  assert.equal(game.scanCard(db, real(db, freeStop), free, t0 + 1000).type, 'found');
+
+  game.updateHunt(db, huntId, { decoy_cooldown: 0 });
+  assert.equal(game.scanCard(db, decoy, free, t0 + 2000).type, 'decoy');
+  assert.equal(game.cooldownLeft(db, free.id, t0 + 2000), 0);
+});
+
+test('changing the pause applies at once, also to teams that are paused', () => {
+  const { db, huntId, start, decoy } = setup({ cooldown: 600 });
+  const team = game.registerTeam(db, huntId, 'Stuck', start);
+  const t0 = Date.now();
+  game.scanCard(db, decoy, team, t0);
+  assert.equal(game.cooldownLeft(db, team.id, t0 + 5000), 595);
+
+  game.updateHunt(db, huntId, { decoy_cooldown: 30 }); // shortened: counts from the decoy
+  assert.equal(game.cooldownLeft(db, team.id, t0 + 5000), 25);
+  game.updateHunt(db, huntId, { decoy_cooldown: 0 }); // turned off: free straight away
+  assert.equal(game.cooldownLeft(db, team.id, t0 + 5000), 0);
+  assert.notEqual(game.scanCard(db, decoy, team, t0 + 5000).type, 'cooldown');
+});
+
+test('moving or correcting a team from the dashboard lifts its pause; renaming does not', () => {
+  const { db, huntId, start, decoy } = setup({ cooldown: 60 });
+  const team = game.registerTeam(db, huntId, 'Helped', start);
+  game.scanCard(db, decoy, team);
+  game.updateTeam(db, team.id, { name: 'Helped Again' });
+  assert.ok(game.cooldownLeft(db, team.id) > 0);
+  game.updateTeam(db, team.id, { progress: 1 });
+  assert.equal(game.cooldownLeft(db, team.id), 0);
+
+  game.scanCard(db, decoy, team);
+  assert.ok(game.cooldownLeft(db, team.id) > 0);
+  const other = game.getBundle(db, huntId).paths.find((p) => p.id !== team.path_id);
+  game.updateTeam(db, team.id, { path_id: other.id }); // a move alone
+  assert.equal(game.cooldownLeft(db, team.id), 0);
+});
+
+test('a finished team is never paused', () => {
+  const { db, huntId, start, finish } = setup({ cooldown: 30 });
+  const team = game.registerTeam(db, huntId, 'Champions', start);
+  for (const step of stepsOf(db, huntId, team)) game.scanCard(db, real(db, step.code_id), team);
+  game.updateCode(db, finish, { cards: 2 });
+  assert.equal(game.scanCard(db, real(db, finish), team).type, 'finished');
+  const [fake] = fakes(db, finish);
+  assert.equal(game.scanCard(db, fake, team).type, 'decoy');
+  assert.equal(game.cooldownLeft(db, team.id), 0);
+  assert.equal(game.scanCard(db, fake, team).type, 'decoy');
+});
+
+test('a phone with no team cannot tell a decoy card from the real one, or move the real one', () => {
+  const { db, huntId, decoy } = setup({ cooldown: 30 });
+  const spot = game.getBundle(db, huntId).codes.find((c) => c.kind === 'checkpoint').id;
+  game.updateCode(db, spot, { cards: 2 });
+  const [fake] = fakes(db, spot);
+  const realCard = real(db, spot);
+  assert.equal(game.scanCard(db, fake, null).type, 'no-team');
+  assert.equal(game.scanCard(db, realCard, null).type, 'no-team');
+  // Had the scan moved it, the card just scanned would be sure to be fake, so the other one real.
+  assert.equal(real(db, spot).id, realCard.id);
+  // A standalone decoy could pass for a checkpoint, so it gives nothing away either.
+  assert.deepEqual(game.scanCard(db, decoy, null), { type: 'no-team' });
+});
+
+test('the pause after a decoy must be 0 to 600 whole seconds', () => {
+  const { db, huntId } = setup();
+  // '', null, true and [5] would read as 0, 0, 1 and 5 if they were just passed to Number().
+  for (const bad of [-1, 601, 2.5, 'soon', '', '  ', null, true, [5]]) {
+    assert.throws(() => game.updateHunt(db, huntId, { decoy_cooldown: bad }), /between 0 and 600 seconds/);
+  }
+  assert.throws(() => game.updateHunt(db, huntId, { decoys_per_location: '' }), /Decoys per location/);
+  assert.equal(game.updateHunt(db, huntId, { decoy_cooldown: 600 }).decoy_cooldown, 600);
+  assert.equal(game.updateHunt(db, huntId, { decoy_cooldown: '45' }).decoy_cooldown, 45);
+  // Checked even when the bad value would read as the stored one.
+  assert.throws(() => game.updateHunt(db, huntId, { milestones: [3] }), /Milestones per team/);
+  const team = game.registerTeam(db, huntId, 'Zero', game.getBundle(db, huntId).codes.find((c) => c.kind === 'start').cards[0]);
+  assert.throws(() => game.updateTeam(db, team.id, { name: 'Renamed', progress: null }), /Progress must be/);
+  assert.equal(game.getTeamByToken(db, huntId, team.token).name, 'Zero');
 });
